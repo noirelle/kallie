@@ -1,17 +1,26 @@
 import { Linking, PermissionsAndroid, Platform } from 'react-native';
-import { getPreferenceSync, setPreferenceSync } from '../../../lib/storage/localDb';
+import { getPreference, PREFERENCE_KEYS, setPreference } from '../../../lib/db';
 import { nativeIncomingCall } from '../../calling/lib/nativeIncomingCall';
-import { phoneControlBridge } from '../../phoneControl/lib/phoneControlBridge';
+import { phoneControlBridge } from '../../phoneControl/lib/nativeBridge';
 
 export type PermissionId =
   | 'microphone'
   | 'notifications'
   | 'fullScreenIntent'
+  | 'exactAlarms'
+  | 'batteryOptimization'
+  | 'overlay'
+  | 'bluetoothConnect'
   | 'camera'
   | 'accessibility'
   | 'notificationAccess';
 
-export type PermissionStatus = 'granted' | 'denied' | 'blocked' | 'unavailable';
+export type PermissionStatus = 'granted' | 'degraded' | 'denied' | 'blocked' | 'unavailable';
+
+export interface InstallSourceInfo {
+  installerPackage: string;
+  isSideloaded: boolean;
+}
 
 export interface PermissionDescriptor {
   id: PermissionId;
@@ -33,15 +42,19 @@ export interface PermissionSnapshot {
   statuses: Record<PermissionId, PermissionStatus>;
   meta: Record<PermissionId, PermissionMeta>;
   busyKey: PermissionId | null;
+  installSource: InstallSourceInfo | null;
 }
 
-const PERMISSION_META_PREF_KEY = 'kallie_permission_meta_v1';
+const PERMISSION_META_PREF_KEY = PREFERENCE_KEYS.permissionMeta;
 
 const IS_ANDROID = Platform.OS === 'android';
 const ANDROID_API = IS_ANDROID ? Number(Platform.Version) : 0;
 
 export const SUPPORTS_NOTIFICATIONS_RUNTIME = !IS_ANDROID || ANDROID_API >= 33;
 export const SUPPORTS_FULL_SCREEN_INTENT_TOGGLE = IS_ANDROID && ANDROID_API >= 34;
+export const SUPPORTS_EXACT_ALARM_CHECK = IS_ANDROID && ANDROID_API >= 31;
+export const SUPPORTS_BLUETOOTH_CONNECT_RUNTIME = IS_ANDROID && ANDROID_API >= 31;
+export const SUPPORTS_RESTRICTED_SETTINGS_GUIDE = IS_ANDROID && ANDROID_API >= 33;
 
 export const PERMISSION_DESCRIPTORS: readonly PermissionDescriptor[] = [
   {
@@ -54,7 +67,7 @@ export const PERMISSION_DESCRIPTORS: readonly PermissionDescriptor[] = [
   {
     id: 'notifications',
     title: 'Notifications',
-    description: 'Delivers incoming scheduled calls and pre-call reminders.',
+    description: 'Delivers incoming scheduled calls, reminders, and missed AI call alerts.',
     required: false,
     supported: true,
   },
@@ -64,6 +77,35 @@ export const PERMISSION_DESCRIPTORS: readonly PermissionDescriptor[] = [
     description: 'Allows incoming Kallie calls to ring over your lock screen.',
     required: false,
     supported: SUPPORTS_FULL_SCREEN_INTENT_TOGGLE,
+  },
+  {
+    id: 'exactAlarms',
+    title: 'Exact call alarms',
+    description: 'Fires scheduled AI calls on time even while the phone is idle or locked.',
+    required: false,
+    supported: SUPPORTS_EXACT_ALARM_CHECK,
+  },
+  {
+    id: 'batteryOptimization',
+    title: 'Unrestricted battery',
+    description:
+      'Keeps screen-off "Hello Kallie" wake-word listening and scheduled calls reliable.',
+    required: false,
+    supported: IS_ANDROID,
+  },
+  {
+    id: 'overlay',
+    title: 'Floating Aura overlay',
+    description: 'Lets the Solar Core floating orb appear smoothly over other apps during calls.',
+    required: false,
+    supported: IS_ANDROID,
+  },
+  {
+    id: 'bluetoothConnect',
+    title: 'Bluetooth headsets',
+    description: 'Routes voice calls automatically to Bluetooth earbuds and headsets.',
+    required: false,
+    supported: SUPPORTS_BLUETOOTH_CONNECT_RUNTIME,
   },
   {
     id: 'accessibility',
@@ -93,7 +135,7 @@ const DEFAULT_META: PermissionMeta = {
 };
 
 function createInitialMeta(): Record<PermissionId, PermissionMeta> {
-  const persisted = getPreferenceSync<Partial<Record<PermissionId, Partial<PermissionMeta>>>>(
+  const persisted = getPreference<Partial<Record<PermissionId, Partial<PermissionMeta>>>>(
     PERMISSION_META_PREF_KEY,
   );
   const build = (id: PermissionId): PermissionMeta => ({
@@ -104,6 +146,10 @@ function createInitialMeta(): Record<PermissionId, PermissionMeta> {
     microphone: build('microphone'),
     notifications: build('notifications'),
     fullScreenIntent: build('fullScreenIntent'),
+    exactAlarms: build('exactAlarms'),
+    batteryOptimization: build('batteryOptimization'),
+    overlay: build('overlay'),
+    bluetoothConnect: build('bluetoothConnect'),
     camera: build('camera'),
     accessibility: build('accessibility'),
     notificationAccess: build('notificationAccess'),
@@ -116,36 +162,61 @@ let state: PermissionSnapshot = {
     microphone: IS_ANDROID ? 'denied' : 'granted',
     notifications: IS_ANDROID && ANDROID_API >= 33 ? 'denied' : 'granted',
     fullScreenIntent: SUPPORTS_FULL_SCREEN_INTENT_TOGGLE ? 'denied' : 'granted',
+    exactAlarms: SUPPORTS_EXACT_ALARM_CHECK ? 'denied' : 'granted',
+    batteryOptimization: IS_ANDROID ? 'denied' : 'granted',
+    overlay: IS_ANDROID ? 'denied' : 'granted',
+    bluetoothConnect: SUPPORTS_BLUETOOTH_CONNECT_RUNTIME ? 'denied' : 'granted',
     camera: IS_ANDROID ? 'denied' : 'granted',
     accessibility: IS_ANDROID ? 'denied' : 'unavailable',
     notificationAccess: IS_ANDROID ? 'denied' : 'unavailable',
   },
   meta: createInitialMeta(),
   busyKey: null,
+  installSource: null,
 };
 
 const listeners = new Set<PermissionListener>();
 let inFlightRefreshAll: Promise<PermissionSnapshot> | null = null;
 const inFlightChecks = new Map<PermissionId, Promise<PermissionStatus>>();
 const inFlightRequests = new Map<PermissionId, Promise<PermissionStatus>>();
+let a11yStatusBound = false;
+
+function ensureA11yStatusListener(): void {
+  if (a11yStatusBound || !IS_ANDROID) return;
+  a11yStatusBound = true;
+  phoneControlBridge.onAccessibilityStatus(() => {
+    void refreshAll();
+  });
+}
 
 function persistMeta(meta: Record<PermissionId, PermissionMeta>): void {
-  setPreferenceSync(PERMISSION_META_PREF_KEY, meta);
+  setPreference(PERMISSION_META_PREF_KEY, meta);
+}
+
+function cloneMetaRecord(
+  meta: Record<PermissionId, PermissionMeta>,
+): Record<PermissionId, PermissionMeta> {
+  return {
+    microphone: { ...meta.microphone },
+    notifications: { ...meta.notifications },
+    fullScreenIntent: { ...meta.fullScreenIntent },
+    exactAlarms: { ...meta.exactAlarms },
+    batteryOptimization: { ...meta.batteryOptimization },
+    overlay: { ...meta.overlay },
+    bluetoothConnect: { ...meta.bluetoothConnect },
+    camera: { ...meta.camera },
+    accessibility: { ...meta.accessibility },
+    notificationAccess: { ...meta.notificationAccess },
+  };
 }
 
 function emit(): void {
   const snapshot: PermissionSnapshot = {
     hydrated: state.hydrated,
     statuses: { ...state.statuses },
-    meta: {
-      microphone: { ...state.meta.microphone },
-      notifications: { ...state.meta.notifications },
-      fullScreenIntent: { ...state.meta.fullScreenIntent },
-      camera: { ...state.meta.camera },
-      accessibility: { ...state.meta.accessibility },
-      notificationAccess: { ...state.meta.notificationAccess },
-    },
+    meta: cloneMetaRecord(state.meta),
     busyKey: state.busyKey,
+    installSource: state.installSource ? { ...state.installSource } : null,
   };
   listeners.forEach((listener) => {
     try {
@@ -154,6 +225,42 @@ function emit(): void {
       // Ignore individual subscriber errors
     }
   });
+}
+
+function applyServiceStatus(
+  id: 'accessibility' | 'notificationAccess',
+  enabled: boolean,
+  connected: boolean,
+): { status: PermissionStatus; changed: boolean } {
+  const prevMeta = state.meta[id];
+  const nextStatus: PermissionStatus = connected
+    ? 'granted'
+    : enabled
+      ? 'degraded'
+      : prevMeta.blocked
+        ? 'blocked'
+        : 'denied';
+  const nextMeta: PermissionMeta = {
+    asked: prevMeta.asked || connected || enabled,
+    wasEverGranted: prevMeta.wasEverGranted || connected,
+    revoked: !connected && !enabled && prevMeta.wasEverGranted,
+    blocked: connected ? false : prevMeta.blocked,
+  };
+
+  const changed =
+    state.statuses[id] !== nextStatus ||
+    prevMeta.asked !== nextMeta.asked ||
+    prevMeta.wasEverGranted !== nextMeta.wasEverGranted ||
+    prevMeta.revoked !== nextMeta.revoked ||
+    prevMeta.blocked !== nextMeta.blocked;
+
+  state.statuses[id] = nextStatus;
+  state.meta[id] = nextMeta;
+
+  if (changed) {
+    persistMeta(state.meta);
+  }
+  return { status: nextStatus, changed };
 }
 
 function applyCheckedStatus(
@@ -204,15 +311,27 @@ async function checkNativePermissionRaw(id: PermissionId): Promise<boolean> {
       case 'fullScreenIntent':
         if (!SUPPORTS_FULL_SCREEN_INTENT_TOGGLE) return true;
         return await nativeIncomingCall.canUseFullScreenIntent();
+      case 'exactAlarms':
+        if (!SUPPORTS_EXACT_ALARM_CHECK) return true;
+        return await nativeIncomingCall.canScheduleExactAlarms();
+      case 'batteryOptimization':
+        return await nativeIncomingCall.isIgnoringBatteryOptimizations();
+      case 'overlay':
+        return await nativeIncomingCall.canDrawOverlays();
+      case 'bluetoothConnect':
+        if (!SUPPORTS_BLUETOOTH_CONNECT_RUNTIME) return true;
+        return await PermissionsAndroid.check(
+          PermissionsAndroid.PERMISSIONS.BLUETOOTH_CONNECT,
+        );
       case 'camera':
         return await PermissionsAndroid.check(PermissionsAndroid.PERMISSIONS.CAMERA);
       case 'accessibility': {
         const caps = await phoneControlBridge.getCapabilities();
-        return caps.accessibilityConnected || caps.accessibilityEnabled;
+        return caps.accessibilityConnected;
       }
       case 'notificationAccess': {
         const caps = await phoneControlBridge.getCapabilities();
-        return caps.notificationAccessConnected || caps.notificationAccessEnabled;
+        return caps.notificationAccessConnected;
       }
     }
   } catch {
@@ -234,12 +353,25 @@ async function checkPermission(id: PermissionId): Promise<PermissionStatus> {
   }
 
   const promise = (async () => {
-    const granted = await checkNativePermissionRaw(id);
-    const { status, changed } = applyCheckedStatus(id, granted);
-    if (changed) {
+    let result: { status: PermissionStatus; changed: boolean };
+    if (id === 'accessibility' || id === 'notificationAccess') {
+      const caps = await phoneControlBridge.getCapabilities();
+      result =
+        id === 'accessibility'
+          ? applyServiceStatus('accessibility', caps.accessibilityEnabled, caps.accessibilityConnected)
+          : applyServiceStatus(
+              'notificationAccess',
+              caps.notificationAccessEnabled,
+              caps.notificationAccessConnected,
+            );
+    } else {
+      const granted = await checkNativePermissionRaw(id);
+      result = applyCheckedStatus(id, granted);
+    }
+    if (result.changed) {
       emit();
     }
-    return status;
+    return result.status;
   })().finally(() => {
     inFlightChecks.delete(id);
   });
@@ -250,10 +382,11 @@ async function checkPermission(id: PermissionId): Promise<PermissionStatus> {
 
 /**
  * Silently refreshes all managed permissions in parallel without prompting.
- * Automatically detects permissions granted or revoked in system Settings.
+ * Automatically detects permissions granted, degraded, or revoked in system Settings.
  * Only notifies subscribers when hydration or permission status actually changes.
  */
 async function refreshAll(): Promise<PermissionSnapshot> {
+  ensureA11yStatusListener();
   if (!IS_ANDROID) {
     if (!state.hydrated) {
       state.hydrated = true;
@@ -266,22 +399,40 @@ async function refreshAll(): Promise<PermissionSnapshot> {
   }
 
   inFlightRefreshAll = (async () => {
-    const [mic, notif, fsi, caps] = await Promise.all([
+    const [mic, notif, fsi, exact, battery, overlay, bt, caps, source] = await Promise.all([
       checkNativePermissionRaw('microphone'),
       checkNativePermissionRaw('notifications'),
       checkNativePermissionRaw('fullScreenIntent'),
+      checkNativePermissionRaw('exactAlarms'),
+      checkNativePermissionRaw('batteryOptimization'),
+      checkNativePermissionRaw('overlay'),
+      checkNativePermissionRaw('bluetoothConnect'),
       phoneControlBridge.getCapabilities(),
+      state.installSource ? Promise.resolve(state.installSource) : phoneControlBridge.getInstallSource(),
     ]);
-    const a11y = caps.accessibilityConnected || caps.accessibilityEnabled;
-    const notifAccess = caps.notificationAccessConnected || caps.notificationAccessEnabled;
-    const r1 = applyCheckedStatus('microphone', mic);
-    const r2 = applyCheckedStatus('notifications', notif);
-    const r3 = applyCheckedStatus('fullScreenIntent', fsi);
-    const r4 = applyCheckedStatus('accessibility', a11y);
-    const r5 = applyCheckedStatus('notificationAccess', notifAccess);
+    const sourceChanged =
+      state.installSource?.isSideloaded !== source.isSideloaded ||
+      state.installSource?.installerPackage !== source.installerPackage;
+    state.installSource = source;
+
+    const results = [
+      applyCheckedStatus('microphone', mic),
+      applyCheckedStatus('notifications', notif),
+      applyCheckedStatus('fullScreenIntent', fsi),
+      applyCheckedStatus('exactAlarms', exact),
+      applyCheckedStatus('batteryOptimization', battery),
+      applyCheckedStatus('overlay', overlay),
+      applyCheckedStatus('bluetoothConnect', bt),
+      applyServiceStatus('accessibility', caps.accessibilityEnabled, caps.accessibilityConnected),
+      applyServiceStatus(
+        'notificationAccess',
+        caps.notificationAccessEnabled,
+        caps.notificationAccessConnected,
+      ),
+    ];
     const hydrationChanged = !state.hydrated;
     state.hydrated = true;
-    if (hydrationChanged || r1.changed || r2.changed || r3.changed || r4.changed || r5.changed) {
+    if (hydrationChanged || sourceChanged || results.some((r) => r.changed)) {
       emit();
     }
     return getSnapshot();
@@ -296,6 +447,18 @@ async function openSystemSettings(id?: PermissionId): Promise<void> {
   try {
     if (IS_ANDROID && id === 'fullScreenIntent') {
       const opened = await nativeIncomingCall.openFullScreenIntentSettings();
+      if (opened) return;
+    }
+    if (IS_ANDROID && id === 'exactAlarms') {
+      const opened = await nativeIncomingCall.openExactAlarmSettings();
+      if (opened) return;
+    }
+    if (IS_ANDROID && id === 'batteryOptimization') {
+      const opened = await nativeIncomingCall.openBatteryOptimizationSettings();
+      if (opened) return;
+    }
+    if (IS_ANDROID && id === 'overlay') {
+      const opened = await nativeIncomingCall.openOverlaySettings();
       if (opened) return;
     }
     if (IS_ANDROID && id === 'notifications') {
@@ -351,10 +514,27 @@ async function requestPermission(
         return 'granted' as PermissionStatus;
       }
 
-      if (id === 'fullScreenIntent' || id === 'accessibility' || id === 'notificationAccess') {
+      if (
+        id === 'fullScreenIntent' ||
+        id === 'exactAlarms' ||
+        id === 'batteryOptimization' ||
+        id === 'overlay' ||
+        id === 'accessibility' ||
+        id === 'notificationAccess'
+      ) {
         state.meta[id] = { ...state.meta[id], asked: true };
         persistMeta(state.meta);
         await openSystemSettings(id);
+        if (id === 'accessibility' || id === 'notificationAccess') {
+          const caps = await phoneControlBridge.getCapabilities();
+          return id === 'accessibility'
+            ? applyServiceStatus('accessibility', caps.accessibilityEnabled, caps.accessibilityConnected).status
+            : applyServiceStatus(
+                'notificationAccess',
+                caps.notificationAccessEnabled,
+                caps.notificationAccessConnected,
+              ).status;
+        }
         const rechecked = await checkNativePermissionRaw(id);
         return applyCheckedStatus(id, rechecked).status;
       }
@@ -362,6 +542,10 @@ async function requestPermission(
       if (id === 'notifications' && ANDROID_API < 33) {
         await openSystemSettings('notifications');
         return applyCheckedStatus('notifications', true).status;
+      }
+
+      if (id === 'bluetoothConnect' && !SUPPORTS_BLUETOOTH_CONNECT_RUNTIME) {
+        return applyCheckedStatus('bluetoothConnect', true).status;
       }
 
       // If OS permanently blocked runtime prompts, go straight to Settings
@@ -376,7 +560,9 @@ async function requestPermission(
           ? PermissionsAndroid.PERMISSIONS.RECORD_AUDIO
           : id === 'notifications'
             ? PermissionsAndroid.PERMISSIONS.POST_NOTIFICATIONS
-            : PermissionsAndroid.PERMISSIONS.CAMERA;
+            : id === 'bluetoothConnect'
+              ? PermissionsAndroid.PERMISSIONS.BLUETOOTH_CONNECT
+              : PermissionsAndroid.PERMISSIONS.CAMERA;
 
       const result = await PermissionsAndroid.request(androidPerm);
       const granted = result === PermissionsAndroid.RESULTS.GRANTED;
@@ -411,23 +597,30 @@ async function requestPermission(
   return run;
 }
 
+async function openAppDetailsSettings(): Promise<void> {
+  try {
+    if (IS_ANDROID) {
+      const opened = await phoneControlBridge.openAppDetailsSettings();
+      if (opened) return;
+    }
+    await Linking.openSettings();
+  } catch {
+    // Safe fallback
+  }
+}
+
 function getSnapshot(): PermissionSnapshot {
   return {
     hydrated: state.hydrated,
     statuses: { ...state.statuses },
-    meta: {
-      microphone: { ...state.meta.microphone },
-      notifications: { ...state.meta.notifications },
-      fullScreenIntent: { ...state.meta.fullScreenIntent },
-      camera: { ...state.meta.camera },
-      accessibility: { ...state.meta.accessibility },
-      notificationAccess: { ...state.meta.notificationAccess },
-    },
+    meta: cloneMetaRecord(state.meta),
     busyKey: state.busyKey,
+    installSource: state.installSource ? { ...state.installSource } : null,
   };
 }
 
 function subscribe(listener: PermissionListener): () => void {
+  ensureA11yStatusListener();
   listeners.add(listener);
   listener(getSnapshot());
   return () => {
@@ -435,7 +628,7 @@ function subscribe(listener: PermissionListener): () => void {
   };
 }
 
-function isGrantedSync(id: PermissionId): boolean {
+function isGranted(id: PermissionId): boolean {
   return state.statuses[id] === 'granted';
 }
 
@@ -446,5 +639,6 @@ export const permissionManager = {
   checkPermission,
   requestPermission,
   openSystemSettings,
-  isGrantedSync,
+  openAppDetailsSettings,
+  isGranted,
 };

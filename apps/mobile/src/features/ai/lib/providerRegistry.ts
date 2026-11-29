@@ -1,8 +1,8 @@
 import { AiProviderConfig, AiProviderType } from '../../../types/database';
-import { anthropicProvider } from './providers/anthropicProvider';
-import { geminiProvider } from './providers/geminiProvider';
-import { openaiCompatibleProvider, openaiProvider } from './providers/openaiProvider';
-import { getActiveAiProviderSync, getProviderApiKey } from './providerStore';
+import { anthropicProvider } from './providers/anthropic';
+import { geminiProvider } from './providers/gemini';
+import { openaiCompatibleProvider, openaiProvider } from './providers/openai';
+import { getActiveProvider, loadProviderApiKey } from './providerRepo';
 import {
   AiModelDescriptor,
   AiProviderAdapter,
@@ -25,9 +25,9 @@ export function getProviderAdapter(type: AiProviderType): AiProviderAdapter {
 }
 
 export async function resolveActiveRuntime(): Promise<ProviderRuntimeConfig | null> {
-  const config = getActiveAiProviderSync();
+  const config = getActiveProvider();
   if (!config) return null;
-  const apiKey = await getProviderApiKey(config);
+  const apiKey = await loadProviderApiKey(config);
   return { config, apiKey };
 }
 

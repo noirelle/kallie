@@ -3,7 +3,7 @@ import {
   networkMonitor,
   NetworkQuality,
   NetworkQualitySnapshot,
-} from '../lib/networkMonitor';
+} from '../lib/qualityMonitor';
 
 export interface UseNetworkQualityResult extends NetworkQualitySnapshot {
   isOffline: boolean;

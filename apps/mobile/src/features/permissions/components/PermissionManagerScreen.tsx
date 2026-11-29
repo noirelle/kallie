@@ -10,8 +10,9 @@ import {
   MonoStatusDot,
   MonoSwitch,
 } from '../../../components/MonoUi';
-import { MONO, RADIUS, TYPE } from '../../../theme/monoTheme';
+import { MONO, RADIUS, TYPE } from '../../../theme/mono';
 import { usePermissions } from '../hooks/usePermissions';
+import { RestrictedSettingsGuideCard } from './RestrictedSettingsGuideCard';
 
 export type PermissionRedirectReason =
   | 'call_microphone'
@@ -19,23 +20,34 @@ export type PermissionRedirectReason =
   | 'revoked'
   | 'settings';
 
+const REASON_BANNER_COPY: Partial<Record<PermissionRedirectReason, string>> = {
+  call_microphone: 'Microphone access is required before starting a live voice call.',
+  incoming_call:
+    'Enable notifications, exact alarms, and full-screen calls so scheduled calls ring reliably.',
+  revoked:
+    'One or more permissions were turned off in Android Settings. Re-enable them below.',
+};
+
 interface PermissionManagerScreenProps {
   reason?: PermissionRedirectReason;
   onClose: () => void;
 }
 
-export function PermissionManagerScreen({ onClose }: PermissionManagerScreenProps) {
+export function PermissionManagerScreen({ reason, onClose }: PermissionManagerScreenProps) {
   const {
     statuses,
     busyKey,
     requiredDescriptors,
     optionalDescriptors,
     allRequiredGranted,
+    needsRestrictedSettingsGuide,
     togglePermission,
     openSettings,
+    openAppDetailsSettings,
   } = usePermissions({ syncOnResume: true });
 
   const allItems = [...requiredDescriptors, ...optionalDescriptors];
+  const bannerText = reason ? REASON_BANNER_COPY[reason] : undefined;
 
   return (
     <SafeAreaView style={styles.container} edges={['top', 'bottom']}>
@@ -45,18 +57,40 @@ export function PermissionManagerScreen({ onClose }: PermissionManagerScreenProp
         contentContainerStyle={styles.scrollContent}
         showsVerticalScrollIndicator={false}
       >
-        <FadeSlideView>
+        <FadeSlideView style={styles.stack}>
+          {bannerText ? (
+            <View style={styles.reasonBanner}>
+              <Text style={styles.reasonBannerText}>{bannerText}</Text>
+            </View>
+          ) : null}
+
           <MonoSectionCard eyebrow="Permissions">
             {allItems.map((descriptor, idx) => {
-              const granted = statuses[descriptor.id] === 'granted';
+              const status = statuses[descriptor.id];
+              const granted = status === 'granted';
+              const degraded = status === 'degraded';
               const busy = busyKey === descriptor.id;
               return (
                 <React.Fragment key={descriptor.id}>
                   {idx > 0 ? <MonoDivider inset={16} /> : null}
                   <View style={styles.row}>
                     <View style={styles.rowLeft}>
-                      <MonoStatusDot active={granted} />
-                      <Text style={styles.rowTitle}>{descriptor.title}</Text>
+                      {degraded ? (
+                        <View style={styles.degradedDot} />
+                      ) : (
+                        <MonoStatusDot active={granted} />
+                      )}
+                      <View style={styles.rowTextWrap}>
+                        <Text style={styles.rowTitle}>{descriptor.title}</Text>
+                        <Text
+                          style={[styles.rowDesc, degraded && styles.degradedText]}
+                          numberOfLines={2}
+                        >
+                          {degraded
+                            ? 'Paused by Android — tap toggle to re-enable service'
+                            : descriptor.description}
+                        </Text>
+                      </View>
                     </View>
                     <MonoSwitch
                       value={granted}
@@ -68,6 +102,12 @@ export function PermissionManagerScreen({ onClose }: PermissionManagerScreenProp
               );
             })}
           </MonoSectionCard>
+
+          {needsRestrictedSettingsGuide ? (
+            <RestrictedSettingsGuideCard
+              onOpenAppInfo={() => void openAppDetailsSettings()}
+            />
+          ) : null}
         </FadeSlideView>
       </ScrollView>
 
@@ -100,21 +140,56 @@ const styles = StyleSheet.create({
     paddingTop: 16,
     paddingBottom: 24,
   },
+  stack: {
+    gap: 16,
+  },
+  reasonBanner: {
+    paddingHorizontal: 14,
+    paddingVertical: 12,
+    borderRadius: RADIUS.md,
+    backgroundColor: MONO.surface,
+    borderWidth: 1,
+    borderColor: MONO.border,
+  },
+  reasonBannerText: {
+    ...TYPE.caption,
+    color: MONO.textPrimary,
+    lineHeight: 18,
+  },
+  degradedDot: {
+    width: 8,
+    height: 8,
+    borderRadius: 4,
+    backgroundColor: '#F59E0B',
+  },
+  degradedText: {
+    color: '#F59E0B',
+  },
   row: {
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'space-between',
     paddingHorizontal: 16,
-    height: 58,
+    paddingVertical: 12,
+    gap: 12,
   },
   rowLeft: {
+    flex: 1,
     flexDirection: 'row',
     alignItems: 'center',
     gap: 12,
   },
+  rowTextWrap: {
+    flex: 1,
+    gap: 2,
+  },
   rowTitle: {
     ...TYPE.bodyMedium,
     color: MONO.textPrimary,
+  },
+  rowDesc: {
+    ...TYPE.caption,
+    color: MONO.textMuted,
   },
   footer: {
     paddingHorizontal: 20,

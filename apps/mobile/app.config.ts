@@ -1,7 +1,10 @@
 import { ConfigContext, ExpoConfig } from 'expo/config';
 
 const githubRepo = process.env.EXPO_PUBLIC_GITHUB_REPO || 'noirelle/kallie';
-const EAS_PROJECT_ID = '94c7ad06-4859-418e-a5df-a3b69b3082a8';
+const EAS_PROJECT_ID = process.env.EAS_PROJECT_ID || '94c7ad06-4859-418e-a5df-a3b69b3082a8';
+const ANDROID_PACKAGE = process.env.KALLIE_ANDROID_PACKAGE || 'com.kallie.app';
+const IOS_BUNDLE_ID = process.env.KALLIE_IOS_BUNDLE_ID || ANDROID_PACKAGE;
+const DB_NAME = process.env.EXPO_PUBLIC_DB_NAME || 'kallie.db';
 
 export default ({ config }: ConfigContext): ExpoConfig => ({
   ...config,
@@ -16,7 +19,7 @@ export default ({ config }: ConfigContext): ExpoConfig => ({
   backgroundColor: '#000000',
   ios: {
     supportsTablet: false,
-    bundleIdentifier: 'com.kallie.app',
+    bundleIdentifier: IOS_BUNDLE_ID,
     infoPlist: {
       NSCameraUsageDescription:
         'Kallie uses the camera to scan Desktop Bridge QR codes for instant pairing.',
@@ -26,7 +29,8 @@ export default ({ config }: ConfigContext): ExpoConfig => ({
     },
   },
   android: {
-    package: 'com.kallie.app',
+    package: ANDROID_PACKAGE,
+    versionCode: 1,
     backgroundColor: '#000000',
     allowBackup: false,
     adaptiveIcon: {
@@ -66,6 +70,7 @@ export default ({ config }: ConfigContext): ExpoConfig => ({
     './plugins/withImmersiveAndroid',
     './plugins/withIncomingCallAndroid',
     './plugins/withDirectPcmAudioAndroid',
+    './plugins/withWakeWordAndroid',
     './plugins/withPhoneControlAndroid',
   ],
   updates: {
@@ -79,6 +84,7 @@ export default ({ config }: ConfigContext): ExpoConfig => ({
   },
   extra: {
     githubRepo,
+    dbName: DB_NAME,
     eas: {
       projectId: EAS_PROJECT_ID,
     },

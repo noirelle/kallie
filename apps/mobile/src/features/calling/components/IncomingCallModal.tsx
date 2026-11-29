@@ -11,7 +11,7 @@ import {
 } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { AgentAudioVisualizerAura } from '../../../components/AgentAudioVisualizerAura';
-import { MONO, RADIUS, TYPE } from '../../../theme/monoTheme';
+import { MONO, RADIUS, TYPE } from '../../../theme/mono';
 import { CallSession } from '../../../types/database';
 
 interface IncomingCallModalProps {

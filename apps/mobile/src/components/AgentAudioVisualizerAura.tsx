@@ -14,7 +14,7 @@ import {
   AuraColorPalette,
   AuraConnectionStatus,
   resolveAuraPalette,
-} from './auraTheme';
+} from '../theme/aura';
 import { useAudioLevel } from '../features/calling/lib/audioLevelStore';
 
 interface NativeSolarAuraProps {

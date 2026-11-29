@@ -1,12 +1,13 @@
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import { requireOptionalNativeModule } from 'expo-modules-core';
 import { Platform } from 'react-native';
+import { VAULT_CONFIG } from '../db/schemaConfig';
 
 type SecureStoreModule = typeof import('expo-secure-store');
 
-const CHUNK_SIZE = 1800; // Safely below Android/iOS 2048-byte SecureStore limit
-const CHUNK_META_SUFFIX = '__chunks';
-const VAULT_PREFIX = 'kallie_vault_';
+const CHUNK_SIZE = VAULT_CONFIG.chunkSize;
+const CHUNK_META_SUFFIX = VAULT_CONFIG.chunkMetaSuffix;
+const VAULT_PREFIX = VAULT_CONFIG.prefix;
 
 let secureStoreMod: SecureStoreModule | null | undefined;
 
@@ -44,6 +45,11 @@ async function readFromSecureStore(
   safeKey: string,
 ): Promise<string | null> {
   const opts = { keychainAccessible: mod.AFTER_FIRST_UNLOCK };
+  // Fast path: 99%+ of API keys fit in a single item -> 1 Keystore IPC instead of 2
+  const direct = await mod.getItemAsync(safeKey, opts);
+  if (direct !== null) {
+    return direct;
+  }
   const chunkCountRaw = await mod.getItemAsync(`${safeKey}${CHUNK_META_SUFFIX}`, opts);
   if (chunkCountRaw) {
     const count = Number.parseInt(chunkCountRaw, 10);
@@ -56,7 +62,7 @@ async function readFromSecureStore(
     }
     return parts.join('');
   }
-  return mod.getItemAsync(safeKey, opts);
+  return null;
 }
 
 async function writeToSecureStore(

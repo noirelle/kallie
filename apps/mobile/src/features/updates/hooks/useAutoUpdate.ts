@@ -2,8 +2,8 @@ import Constants from 'expo-constants';
 import * as Updates from 'expo-updates';
 import { useCallback, useEffect, useState } from 'react';
 import { AppState, Linking, Platform } from 'react-native';
-import { cacheManager } from '../../../lib/cache/cacheManager';
-import { appEnv } from '../../../lib/env';
+import { appConfig } from '../../../lib/appConfig';
+import { cacheManager } from '../../../lib/cacheManager';
 import { scheduleAfterPaint } from '../../../lib/scheduleAfterPaint';
 
 const GITHUB_RELEASE_CACHE_KEY = 'meta:github_latest_release';
@@ -53,7 +53,7 @@ export function useAutoUpdate() {
 
     // 1. Automatic Expo OTA update (throttled to 30 min + single-flight deduplicated)
     if (!__DEV__ && Updates.isEnabled) {
-      const otaCached = cacheManager.getSync<{ checkedAt: number }>(OTA_CHECK_CACHE_KEY);
+      const otaCached = cacheManager.get<{ checkedAt: number }>(OTA_CHECK_CACHE_KEY);
       if (!otaCached?.isFresh) {
         try {
           const otaReady = await cacheManager.dedupe(OTA_CHECK_CACHE_KEY, async () => {
@@ -80,10 +80,10 @@ export function useAutoUpdate() {
     }
 
     // 2. GitHub Releases native APK check (6h TTL + ETag 304 + 24h SWR + dedupe)
-    if (Platform.OS === 'android' && appEnv.githubRepo) {
+    if (Platform.OS === 'android' && appConfig.githubRepo) {
       try {
         const releaseInfo = await cacheManager.fetchWithCache<CachedGithubRelease | null>(
-          `${GITHUB_RELEASE_CACHE_KEY}:${appEnv.githubRepo}`,
+          `${GITHUB_RELEASE_CACHE_KEY}:${appConfig.githubRepo}`,
           async (cached) => {
             const headers: Record<string, string> = {
               Accept: 'application/vnd.github+json',
@@ -92,7 +92,7 @@ export function useAutoUpdate() {
               headers['If-None-Match'] = cached.etag;
             }
             const res = await fetch(
-              `https://api.github.com/repos/${appEnv.githubRepo}/releases/latest`,
+              `https://api.github.com/repos/${appConfig.githubRepo}/releases/latest`,
               { headers },
             );
             if (res.status === 304 && cached) {

@@ -4,9 +4,9 @@ import { ActivityIndicator, Pressable, StyleSheet, Text, View } from 'react-nati
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { CheckIcon, CloseIcon } from '../../src/components/MonoIcons';
 import { FadeSlideView } from '../../src/components/MonoUi';
-import { completeOpenRouterOAuth } from '../../src/features/ai/lib/openRouterAuth';
+import { completeOpenRouterOAuth } from '../../src/features/ai/lib/openRouterClient';
 import { markLocalOnboardingComplete } from '../../src/features/onboarding/hooks/useOnboardingPermissions';
-import { MONO, RADIUS, TYPE } from '../../src/theme/monoTheme';
+import { MONO, RADIUS, TYPE } from '../../src/theme/mono';
 
 type OAuthState = 'exchanging' | 'success' | 'error';
 

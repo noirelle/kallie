@@ -1,36 +1,27 @@
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import { useCallback, useEffect, useState } from 'react';
-import { getPreferenceSync, setPreferenceSync } from '../../../lib/storage/localDb';
+import { createStoreListeners } from '../../../lib/createStoreListeners';
+import { getPreference, PREFERENCE_KEYS, setPreference } from '../../../lib/db';
 
-const ONBOARDING_DONE_KEY = 'kallie:local_welcome_completed:v2';
-const completionListeners = new Set<() => void>();
+const ONBOARDING_DONE_KEY = PREFERENCE_KEYS.onboardingCompleted;
+const completionListeners = createStoreListeners();
 
 export async function markLocalOnboardingComplete(): Promise<void> {
-  setPreferenceSync(ONBOARDING_DONE_KEY, true);
-  completionListeners.forEach((listener) => {
-    try {
-      listener();
-    } catch {
-      // Ignore listener failure
-    }
-  });
+  setPreference(ONBOARDING_DONE_KEY, true);
+  completionListeners.notify();
   await AsyncStorage.setItem(ONBOARDING_DONE_KEY, 'true').catch(() => {});
 }
 
 export function useOnboardingPermissions() {
-  const initialDone = getPreferenceSync<boolean>(ONBOARDING_DONE_KEY);
+  const initialDone = getPreference<boolean>(ONBOARDING_DONE_KEY);
   const [hydrated, setHydrated] = useState(initialDone !== null);
   const [completed, setCompleted] = useState(Boolean(initialDone));
 
   useEffect(() => {
-    const onExternalComplete = () => {
+    return completionListeners.subscribe(() => {
       setCompleted(true);
       setHydrated(true);
-    };
-    completionListeners.add(onExternalComplete);
-    return () => {
-      completionListeners.delete(onExternalComplete);
-    };
+    });
   }, []);
 
   useEffect(() => {
@@ -41,7 +32,7 @@ export function useOnboardingPermissions() {
         if (!mounted) return;
         const done = raw === 'true';
         setCompleted(done);
-        setPreferenceSync(ONBOARDING_DONE_KEY, done);
+        setPreference(ONBOARDING_DONE_KEY, done);
         setHydrated(true);
       })
       .catch(() => {

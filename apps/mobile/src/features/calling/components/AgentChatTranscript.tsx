@@ -1,6 +1,6 @@
 import React, { memo, useCallback, useEffect, useRef } from 'react';
 import { Animated, FlatList, StyleSheet, Text, View } from 'react-native';
-import { FONT, MONO } from '../../../theme/monoTheme';
+import { FONT, MONO } from '../../../theme/mono';
 import { AgentVisualizerState, CallChatMessage } from '../hooks/useDirectVoiceSession';
 
 interface AgentChatTranscriptProps {

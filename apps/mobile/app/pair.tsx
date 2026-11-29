@@ -18,9 +18,9 @@ import {
   pairDesktopBridge,
   parsePairingUri,
   selectDesktopEngineModel,
-} from '../src/features/bridge/lib/desktopBridgeClient';
+} from '../src/features/bridge/lib/desktopClient';
 import { markLocalOnboardingComplete } from '../src/features/onboarding/hooks/useOnboardingPermissions';
-import { MONO, RADIUS, TYPE } from '../src/theme/monoTheme';
+import { MONO, RADIUS, TYPE } from '../src/theme/mono';
 
 type PairStatus = 'idle' | 'pairing' | 'success' | 'error';
 

@@ -16,14 +16,14 @@ import {
   MonoPressable,
   MonoSectionCard,
 } from '../../../components/MonoUi';
-import { MONO, RADIUS, TYPE } from '../../../theme/monoTheme';
+import { MONO, RADIUS, TYPE } from '../../../theme/mono';
 import {
   checkClipboardForApiKey,
   DetectedClipboardKey,
   openFreeGeminiKeyPage,
   saveDetectedClipboardKey,
 } from '../../ai/lib/clipboardKeyDetector';
-import { startOpenRouterOAuth } from '../../ai/lib/openRouterAuth';
+import { startOpenRouterOAuth } from '../../ai/lib/openRouterClient';
 import { MicIcon } from '../../calling/components/CallIcons';
 import { permissionManager } from '../../permissions/lib/permissionManager';
 

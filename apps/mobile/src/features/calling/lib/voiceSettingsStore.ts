@@ -1,7 +1,8 @@
-import { getPreferenceSync, setPreferenceSync } from '../../../lib/storage/localDb';
+import { createStoreListeners } from '../../../lib/createStoreListeners';
+import { getPreference, PREFERENCE_KEYS, setPreference } from '../../../lib/db';
 import { VoiceSettings } from '../../../types/database';
 
-const VOICE_SETTINGS_PREF = 'voice_settings_v2';
+const VOICE_SETTINGS_PREF = PREFERENCE_KEYS.voiceSettings;
 
 export const DEFAULT_VOICE_SETTINGS: VoiceSettings = {
   liveVoiceEnabled: true,
@@ -9,23 +10,24 @@ export const DEFAULT_VOICE_SETTINGS: VoiceSettings = {
   useByokForVoice: true,
   customTokenServerUrl: null,
   preferredAudioOutput: 'speaker',
+  listeningSpeed: 'balanced',
+  languageMode: 'auto',
+  wakeWordEnabled: true,
+  wakeWordScreenOffEnabled: true,
 };
 
 export const AVAILABLE_VOICES = ['Aoede', 'Kore', 'Puck', 'Charon', 'Fenrir', 'Coral', 'Alloy'] as const;
 
-const listeners = new Set<() => void>();
+const storeListeners = createStoreListeners();
 let cachedVoiceSettings: VoiceSettings | null = null;
 
 export function subscribeVoiceSettings(listener: () => void): () => void {
-  listeners.add(listener);
-  return () => {
-    listeners.delete(listener);
-  };
+  return storeListeners.subscribe(listener);
 }
 
-export function getVoiceSettingsSync(): VoiceSettings {
+export function getVoiceSettings(): VoiceSettings {
   if (cachedVoiceSettings) return cachedVoiceSettings;
-  const saved = getPreferenceSync<Partial<VoiceSettings>>(VOICE_SETTINGS_PREF);
+  const saved = getPreference<Partial<VoiceSettings>>(VOICE_SETTINGS_PREF);
   cachedVoiceSettings = {
     ...DEFAULT_VOICE_SETTINGS,
     ...(saved || {}),
@@ -33,19 +35,13 @@ export function getVoiceSettingsSync(): VoiceSettings {
   return cachedVoiceSettings;
 }
 
-export function updateVoiceSettingsSync(patch: Partial<VoiceSettings>): VoiceSettings {
+export function updateVoiceSettings(patch: Partial<VoiceSettings>): VoiceSettings {
   const next: VoiceSettings = {
-    ...getVoiceSettingsSync(),
+    ...getVoiceSettings(),
     ...patch,
   };
   cachedVoiceSettings = next;
-  setPreferenceSync(VOICE_SETTINGS_PREF, next);
-  listeners.forEach((fn) => {
-    try {
-      fn();
-    } catch {
-      // Ignore subscriber error
-    }
-  });
+  setPreference(VOICE_SETTINGS_PREF, next);
+  storeListeners.notify();
   return next;
 }

@@ -1,7 +1,7 @@
 import React from 'react';
 import { ActivityIndicator, Pressable, StyleSheet, Text, View } from 'react-native';
 import { CloseIcon } from '../../../components/MonoIcons';
-import { MONO, RADIUS, TYPE } from '../../../theme/monoTheme';
+import { MONO, RADIUS, TYPE } from '../../../theme/mono';
 import { UpdateBannerState } from '../hooks/useAutoUpdate';
 
 interface AppUpdateBannerProps {

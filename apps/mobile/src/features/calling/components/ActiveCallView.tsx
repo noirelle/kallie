@@ -16,10 +16,14 @@ import {
 } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { AgentAudioVisualizerAura } from '../../../components/AgentAudioVisualizerAura';
-import { AuraConnectionStatus } from '../../../components/auraTheme';
-import { ChevronLeftIcon, SlidersIcon } from '../../../components/MonoIcons';
+import { AuraConnectionStatus } from '../../../theme/aura';
+import {
+  ChevronLeftIcon,
+  PhoneHistoryIcon,
+  SlidersIcon,
+} from '../../../components/MonoIcons';
 import { MonoPressable } from '../../../components/MonoUi';
-import { MONO, MOTION, RADIUS, TYPE } from '../../../theme/monoTheme';
+import { MONO, MOTION, RADIUS, TYPE } from '../../../theme/mono';
 import { useActiveCallTranscript } from '../context/ActiveCallContext';
 import {
   AgentVisualizerState,
@@ -50,7 +54,9 @@ interface ActiveCallViewProps {
   error: string | null;
   controls?: AgentControlBarControls;
   screenFocused?: boolean;
+  unseenMissedCount?: number;
   onOpenSettings?: () => void;
+  onOpenCallHistory?: () => void;
   onStartCall?: () => void;
   onStartCallPressIn?: () => void;
   onSendMessage: (text: string) => Promise<void>;
@@ -94,7 +100,9 @@ export const ActiveCallView = memo(function ActiveCallView({
   error,
   controls = DEFAULT_CONTROLS,
   screenFocused = true,
+  unseenMissedCount = 0,
   onOpenSettings,
+  onOpenCallHistory,
   onStartCall,
   onStartCallPressIn,
   onSendMessage,
@@ -401,6 +409,21 @@ export const ActiveCallView = memo(function ActiveCallView({
             </View>
           ) : null}
 
+          {/* Compact unseen missed-call indicator on Home (hidden when 0 to keep canvas pure) */}
+          {!isSessionActive && unseenMissedCount > 0 && onOpenCallHistory ? (
+            <View style={styles.topMissedWrap} pointerEvents="box-none">
+              <MonoPressable
+                style={styles.topBackBtn}
+                scaleTo={0.92}
+                onPress={onOpenCallHistory}
+                accessibilityLabel={`${unseenMissedCount} missed AI call${unseenMissedCount === 1 ? '' : 's'}`}
+              >
+                <PhoneHistoryIcon color={MONO.white} size={18} />
+                <View style={styles.missedBadgeDot} />
+              </MonoPressable>
+            </View>
+          ) : null}
+
           {/* Persistent Centered Aura Layer */}
           <View style={styles.auraBackdrop} pointerEvents="box-none">
             <Animated.View
@@ -595,6 +618,12 @@ const styles = StyleSheet.create({
     left: 20,
     zIndex: 20,
   },
+  topMissedWrap: {
+    position: 'absolute',
+    top: 12,
+    right: 20,
+    zIndex: 20,
+  },
   topBackBtn: {
     width: 42,
     height: 42,
@@ -604,6 +633,17 @@ const styles = StyleSheet.create({
     borderColor: MONO.border,
     alignItems: 'center',
     justifyContent: 'center',
+  },
+  missedBadgeDot: {
+    position: 'absolute',
+    top: 8,
+    right: 8,
+    width: 8,
+    height: 8,
+    borderRadius: 4,
+    backgroundColor: '#EF4444',
+    borderWidth: 1.5,
+    borderColor: MONO.surface,
   },
   auraBackdrop: {
     position: 'absolute',

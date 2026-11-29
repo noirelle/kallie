@@ -1,14 +1,15 @@
 #!/usr/bin/env node
 import QRCode from 'qrcode';
 import { detectInstalledEngines } from './engineDetector.js';
+import { bridgeRuntimeConfig } from './runtimeConfig.js';
 import { buildPairingUri, createBridgeServer } from './server.js';
 
 function parseArgs(argv: string[]) {
   const args = {
-    port: Number(process.env.PORT || 4789),
+    port: bridgeRuntimeConfig.defaultPort,
     useTailscale: false,
     rotateToken: false,
-    publicUrl: process.env.KALLIE_BRIDGE_URL || '',
+    publicUrl: bridgeRuntimeConfig.defaultPublicUrl,
   };
 
   for (let i = 0; i < argv.length; i++) {
@@ -16,7 +17,7 @@ function parseArgs(argv: string[]) {
     if (token === '--tailscale') args.useTailscale = true;
     else if (token === '--rotate-token') args.rotateToken = true;
     else if (token === '--port' && argv[i + 1]) {
-      args.port = Number.parseInt(argv[++i], 10) || 4789;
+      args.port = Number.parseInt(argv[++i], 10) || bridgeRuntimeConfig.defaultPort;
     } else if (token === '--url' && argv[i + 1]) {
       args.publicUrl = argv[++i];
     }

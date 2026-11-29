@@ -11,7 +11,7 @@ import {
   View,
   ViewStyle,
 } from 'react-native';
-import { MONO, MOTION, RADIUS, TYPE } from '../theme/monoTheme';
+import { MONO, MOTION, RADIUS, TYPE } from '../theme/mono';
 import { ChevronLeftIcon, ChevronRightIcon } from './MonoIcons';
 
 interface MonoPressableProps extends Omit<PressableProps, 'style'> {

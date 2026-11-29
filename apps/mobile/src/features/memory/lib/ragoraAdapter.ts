@@ -36,7 +36,7 @@ export interface RagoraCompatibleMemoryEngine {
   retrieve(query: string, options?: MemoryRetrieveOptions): Promise<MemorySearchResult[]>;
   buildPromptContext(query: string, maxItems?: number): Promise<string>;
   /** Zero-latency synchronous FTS5/lexical + pinned context builder for real-time voice start. */
-  buildFastPromptContextSync(query: string, maxItems?: number): string;
+  buildPromptContextSync(query: string, maxItems?: number): string;
   listAll(limit?: number): MemoryRecord[];
   updateMemory(
     id: string,

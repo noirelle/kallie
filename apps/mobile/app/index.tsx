@@ -1,11 +1,15 @@
 import { useFocusEffect, useRouter } from 'expo-router';
-import React, { useCallback, useState } from 'react';
+import React, { useCallback, useEffect, useState } from 'react';
 import { StyleSheet, View } from 'react-native';
 import { ActiveCallView } from '../src/features/calling/components/ActiveCallView';
 import { useActiveCall } from '../src/features/calling/context/ActiveCallContext';
 import { SetupGateView } from '../src/features/readiness/components/SetupGateView';
 import { useAppReadiness } from '../src/features/readiness/hooks/useAppReadiness';
-import { MONO } from '../src/theme/monoTheme';
+import {
+  getUnseenMissedCallCount,
+  subscribeCallHistory,
+} from '../src/features/calling/lib/historyRepo';
+import { MONO } from '../src/theme/mono';
 
 /**
  * Conditional Aura Home Canvas:
@@ -24,10 +28,20 @@ export default function HomeScreen() {
   const router = useRouter();
   const readiness = useAppReadiness();
   const [screenFocused, setScreenFocused] = useState(true);
+  const [unseenMissedCount, setUnseenMissedCount] = useState(() =>
+    getUnseenMissedCallCount(),
+  );
+
+  useEffect(() => {
+    return subscribeCallHistory(() => {
+      setUnseenMissedCount(getUnseenMissedCallCount());
+    });
+  }, []);
 
   useFocusEffect(
     useCallback(() => {
       setScreenFocused(true);
+      setUnseenMissedCount(getUnseenMissedCallCount());
       return () => {
         setScreenFocused(false);
       };
@@ -51,6 +65,10 @@ export default function HomeScreen() {
 
   const handleOpenSettings = useCallback(() => {
     router.push('/settings');
+  }, [router]);
+
+  const handleOpenCallHistory = useCallback(() => {
+    router.push({ pathname: '/settings', params: { tab: 'history' } });
   }, [router]);
 
   const handleScanPcQr = useCallback(() => {
@@ -98,8 +116,10 @@ export default function HomeScreen() {
       isMuted={isMuted}
       error={error}
       screenFocused={screenFocused}
+      unseenMissedCount={unseenMissedCount}
       controls={HOME_CONTROLS}
       onOpenSettings={handleOpenSettings}
+      onOpenCallHistory={handleOpenCallHistory}
       onStartCall={handleStartCall}
       onStartCallPressIn={prewarmCallIntent}
       onSendMessage={sendMessage}

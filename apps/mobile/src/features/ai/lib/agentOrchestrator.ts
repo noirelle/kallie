@@ -1,10 +1,12 @@
-import { extractMemoriesFromTurn } from '../../memory/lib/memoryExtractor';
-import { localMemoryEngine } from '../../memory/lib/memoryRepository';
-import { subscribePhoneAutomationStop } from '../../phoneControl/lib/phoneActionSafety';
+import { extractMemoriesFromTurn } from '../../memory/lib/extractor';
+import { localMemoryEngine } from '../../memory/lib/entryRepo';
+import { subscribePhoneAutomationStop } from '../../phoneControl/lib/safetyStore';
+import { phoneControlBridge } from '../../phoneControl/lib/nativeBridge';
+import { getPhoneControlFlags } from '../../phoneControl/lib/flagsStore';
 import {
-  appendConversationMessageSync,
-  getConversationMessagesSync,
-} from './conversationRepository';
+  addConversationMessage,
+  getConversationMessages,
+} from './conversationRepo';
 import { buildCompanionChatSystemPrompt } from './kalliePersona';
 import { resolveActiveRuntime, streamWithActiveProvider } from './providerRegistry';
 import { TokenUsage, UnifiedChatMessage } from './providerTypes';
@@ -39,7 +41,7 @@ export async function runLocalCompanionTurn(
   signal?: AbortSignal,
 ): Promise<{ assistantText: string; usage?: TokenUsage }> {
   const trimmed = userText.trim();
-  appendConversationMessageSync({
+  addConversationMessage({
     conversationId,
     role: 'user',
     content: trimmed,
@@ -52,10 +54,10 @@ export async function runLocalCompanionTurn(
   }
 
   // Instant local FTS5 SQLite recall (<2ms) instead of blocking on a network embedding round-trip
-  const recalledMemory = localMemoryEngine.buildFastPromptContextSync(trimmed, 6);
+  const recalledMemory = localMemoryEngine.buildPromptContextSync(trimmed, 6);
   const systemPrompt = buildCompanionChatSystemPrompt(recalledMemory);
 
-  const history = getConversationMessagesSync(conversationId, 24);
+  const history = getConversationMessages(conversationId, 24);
   const workingMessages: UnifiedChatMessage[] = history
     .filter((m) => m.role === 'user' || m.role === 'assistant')
     .map((m) => ({
@@ -68,6 +70,7 @@ export async function runLocalCompanionTurn(
   let lastUsage: TokenUsage | undefined;
   const startEpoch = getAutomationEpochSnapshot();
   let stoppedByNotch = false;
+  let bgAutomationStarted = false;
 
   const unsubStop = subscribePhoneAutomationStop(() => {
     stoppedByNotch = true;
@@ -136,6 +139,16 @@ export async function runLocalCompanionTurn(
         }
         callbacks?.onToolActivity?.(call.name);
         if (signal?.aborted) break;
+        if (
+          !bgAutomationStarted &&
+          isPhoneControlTool(call.name) &&
+          getPhoneControlFlags().enableShortServiceChatAutomation
+        ) {
+          bgAutomationStarted = true;
+          await phoneControlBridge.beginBackgroundAutomation(
+            'Kallie is completing your action…',
+          );
+        }
         const toolOutput = await executeLocalTool(call.name, call.arguments, conversationId, {
           signal,
           epoch: startEpoch,
@@ -150,9 +163,12 @@ export async function runLocalCompanionTurn(
     }
   } finally {
     unsubStop();
+    if (bgAutomationStarted) {
+      void phoneControlBridge.endBackgroundAutomation();
+    }
   }
 
-  appendConversationMessageSync({
+  addConversationMessage({
     conversationId,
     role: 'assistant',
     content: finalText.trim() || 'Done.',

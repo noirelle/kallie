@@ -1,28 +1,31 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { AuraConnectionStatus } from '../../../components/auraTheme';
+import { AuraConnectionStatus } from '../../../theme/aura';
 import { formatSafeError } from '../../../lib/errors';
 import { generateUuidV4 } from '../../../lib/id';
-import { TranscriptEntry } from '../../../types/database';
+import { CallDirection, TranscriptEntry } from '../../../types/database';
+import { nativeIncomingCall } from '../lib/nativeIncomingCall';
 import {
-  getActiveAiProviderSync,
-  getProviderApiKey,
-  listAiProvidersSync,
-} from '../../ai/lib/providerStore';
-import { extractMemoriesFromTurn } from '../../memory/lib/memoryExtractor';
-import { localMemoryEngine } from '../../memory/lib/memoryRepository';
-import { cancelActivePhoneAutomation } from '../../phoneControl/lib/phoneActionSafety';
-import { saveLocalCallSession } from '../../schedules/lib/callHistoryRepository';
+  getActiveProvider,
+  loadProviderApiKey,
+  getProviders,
+} from '../../ai/lib/providerRepo';
+import { extractMemoriesFromTurn } from '../../memory/lib/extractor';
+import { localMemoryEngine } from '../../memory/lib/entryRepo';
+import { cancelActivePhoneAutomation } from '../../phoneControl/lib/safetyStore';
+import { DB_CONFIG } from '../../../lib/db';
+import { saveCallSession } from '../lib/historyRepo';
 import { publishAudioLevel, resetAudioLevel } from '../lib/audioLevelStore';
+import { directAudioBridge } from '../lib/directAudioBridge';
+import { AgentVisualizerState, DirectVoiceHandle } from '../../../types/voice';
+import { startDirectGeminiVoiceSession } from '../lib/geminiVoiceClient';
+import { startDirectOpenAiVoiceSession } from '../lib/openaiVoiceClient';
+import { startUniversalVoiceSession } from '../lib/universalVoiceClient';
 import {
-  DirectVoiceHandle,
-  startDirectGeminiVoiceSession,
-} from '../lib/directGeminiVoice';
-import { startDirectOpenAiVoiceSession } from '../lib/directOpenAiVoice';
-import { startUniversalVoiceSession } from '../lib/universalBridgeVoice';
-import {
-  getVoiceSettingsSync,
+  getVoiceSettings,
   subscribeVoiceSettings,
 } from '../lib/voiceSettingsStore';
+
+export type { AgentVisualizerState };
 
 export type CallConnectionState =
   | 'connecting'
@@ -30,13 +33,6 @@ export type CallConnectionState =
   | 'agent_speaking'
   | 'disconnected'
   | 'error';
-
-export type AgentVisualizerState =
-  | 'idle'
-  | 'connecting'
-  | 'listening'
-  | 'thinking'
-  | 'speaking';
 
 export interface CallChatMessage {
   id: string;
@@ -48,9 +44,14 @@ export interface CallChatMessage {
 
 export interface DirectVoiceSessionParams {
   sessionId: string;
+  scheduleId?: string | null;
   title?: string;
   aiPrompt?: string;
+  direction?: CallDirection;
   isScheduledCallback?: boolean;
+  isMissedCallback?: boolean;
+  isWakeWord?: boolean;
+  wakePhrase?: string;
   enabled: boolean;
   onRemoteEnded?: () => void;
   onMissingProviderKey?: () => void;
@@ -75,6 +76,9 @@ export function useDirectVoiceSession(params: DirectVoiceSessionParams) {
   const isMutedRef = useRef(false);
   const messagesRef = useRef<CallChatMessage[]>([]);
   const persistedSessionRef = useRef<string | null>(null);
+  const didConnectRef = useRef(false);
+  const answeredAtMsRef = useRef<number | null>(null);
+  const failureReasonRef = useRef<string | null>(null);
   const onRemoteEndedRef = useRef(params.onRemoteEnded);
   onRemoteEndedRef.current = params.onRemoteEnded;
   const onMissingKeyRef = useRef(params.onMissingProviderKey);
@@ -88,48 +92,87 @@ export function useDirectVoiceSession(params: DirectVoiceSessionParams) {
       if (!cleaned) return;
       setMessages((prev) => {
         const idx = prev.findIndex((m) => m.id === id);
+        let next: CallChatMessage[];
         if (idx >= 0) {
-          const next = [...prev];
+          next = [...prev];
           next[idx] = { ...next[idx], text: cleaned, isFinal: isFinal || next[idx].isFinal };
-          return next;
+        } else {
+          next = [...prev, { id, sender, text: cleaned, timestamp: Date.now(), isFinal }];
         }
-        return [...prev, { id, sender, text: cleaned, timestamp: Date.now(), isFinal }];
+        // Keep ref synchronously up to date so same-tick onEnded never drops the final utterance
+        messagesRef.current = next;
+        return next;
       });
     },
     [],
   );
 
   const persistSessionTranscript = useCallback(
-    (sessionId: string, title: string, aiPrompt: string, startedAtIso: string) => {
+    (
+      sessionId: string,
+      scheduleId: string | null,
+      title: string,
+      aiPrompt: string,
+      direction: CallDirection,
+      startedAtIso: string,
+    ) => {
       const effectiveId = sessionId || startedAtIso;
       if (persistedSessionRef.current === effectiveId) return;
-      const msgs = messagesRef.current;
-      if (!msgs.length) return;
+
+      const didConnect = didConnectRef.current;
+      const failReason = failureReasonRef.current;
+      // Persist whenever the call connected (even with 0 transcripts) OR failed pre-connect
+      if (!didConnect && !failReason && direction !== 'incoming') return;
+
       persistedSessionRef.current = effectiveId;
+      const msgs = messagesRef.current;
       const transcript: TranscriptEntry[] = msgs.map((m) => ({
         role: m.sender === 'user' ? 'user' : 'assistant',
         text: m.text,
         timestamp: new Date(m.timestamp).toISOString(),
       }));
-      const nowIso = new Date().toISOString();
-      saveLocalCallSession({
-        id: sessionId || generateUuidV4(),
-        schedule_id: null,
-        room_name: 'direct-serverless',
+      const nowMs = Date.now();
+      const nowIso = new Date(nowMs).toISOString();
+      const answeredMs = answeredAtMsRef.current;
+      const status = didConnect ? 'answered' : failReason ? 'failed' : 'cancelled';
+      const resolvedFailure = didConnect
+        ? failReason
+          ? 'disconnected_after_connect'
+          : null
+        : failReason || 'cancelled_before_connect';
+
+      const finalId = sessionId || generateUuidV4();
+      void nativeIncomingCall.transitionCallState(
+        finalId,
+        status,
+        resolvedFailure,
+        'voice_session',
+        false,
+      );
+
+      saveCallSession({
+        id: finalId,
+        scheduleId,
+        roomName: DB_CONFIG.defaultRoomName,
         title,
-        ai_prompt: aiPrompt,
-        status: 'completed',
-        started_at: startedAtIso,
-        ended_at: nowIso,
+        aiPrompt,
+        status,
+        direction,
+        answeredAt: answeredMs ? new Date(answeredMs).toISOString() : null,
+        durationMs: answeredMs ? Math.max(0, nowMs - answeredMs) : null,
+        failureReason: resolvedFailure,
+        outcomeSource: 'voice_session',
+        startedAt: answeredMs ? new Date(answeredMs).toISOString() : startedAtIso,
+        endedAt: nowIso,
         transcript,
         summary: null,
-        created_at: startedAtIso,
-        updated_at: nowIso,
+        createdAt: startedAtIso,
+        updatedAt: nowIso,
       });
 
       const lastUser = [...msgs].reverse().find((m) => m.sender === 'user')?.text;
       const lastAgent = [...msgs].reverse().find((m) => m.sender === 'kallie')?.text;
-      if (lastUser && lastAgent) {
+      if (didConnect && lastUser && lastAgent) {
         void extractMemoriesFromTurn(lastUser, lastAgent, sessionId).catch(() => {});
       }
     },
@@ -140,8 +183,25 @@ export function useDirectVoiceSession(params: DirectVoiceSessionParams) {
   useEffect(() => {
     if (!params.enabled) return;
     return subscribeVoiceSettings(() => {
-      const speakerphone = getVoiceSettingsSync().preferredAudioOutput !== 'earpiece';
+      const speakerphone = getVoiceSettings().preferredAudioOutput !== 'earpiece';
       handleRef.current?.setSpeakerphone(speakerphone);
+    });
+  }, [params.enabled]);
+
+  // Monitor native KallieAudioState events so unrecoverable mic errors never leave a silent zombie call
+  useEffect(() => {
+    if (!params.enabled) return;
+    return directAudioBridge.onAudioState(({ state }) => {
+      if (state === 'mic_error') {
+        setError('Microphone capture stopped unexpectedly. Please restart the call.');
+        setStatus('error');
+        setConnectionStatus('disconnected');
+        onRemoteEndedRef.current?.();
+      } else if (state === 'mic_silenced' || state === 'focus_lost') {
+        setConnectionStatus('weak');
+      } else if (state === 'mic_active' || state === 'mic_recovered' || state === 'focus_gained') {
+        setConnectionStatus((prev) => (prev === 'weak' ? 'connected' : prev));
+      }
     });
   }, [params.enabled]);
 
@@ -154,9 +214,14 @@ export function useDirectVoiceSession(params: DirectVoiceSessionParams) {
       setAgentState('idle');
       setAgentReady(false);
       setConnectionStatus('idle');
+      // Clear stale call errors when returning to idle so the Solar Core Aura never stays stuck red
+      setError(null);
       resetAudioLevel();
       setIsMuted(false);
-      const t = setTimeout(() => setMessages([]), 280);
+      const t = setTimeout(() => {
+        messagesRef.current = [];
+        setMessages([]);
+      }, 280);
       return () => clearTimeout(t);
     }
 
@@ -165,35 +230,40 @@ export function useDirectVoiceSession(params: DirectVoiceSessionParams) {
     const startedAtIso = new Date().toISOString();
     const sessionTitle = params.title || 'Voice with Kallie';
     const sessionPrompt = params.aiPrompt || 'Natural voice conversation';
+    const sessionScheduleId = params.scheduleId ?? null;
+    const sessionDirection: CallDirection = params.direction ?? 'outgoing';
     persistedSessionRef.current = null;
+    didConnectRef.current = false;
+    answeredAtMsRef.current = null;
+    failureReasonRef.current = null;
 
     setStatus('connecting');
     setAgentState('connecting');
     setAgentReady(false);
     setConnectionStatus('connecting');
     setError(null);
+    messagesRef.current = [];
     setMessages([]);
 
     const start = async () => {
       try {
-        const allProviders = listAiProvidersSync();
-        const active = getActiveAiProviderSync();
+        const allProviders = getProviders();
+        const active = getActiveProvider();
 
-        const candidates = [
-          ...(active && (active.providerType === 'gemini' || active.providerType === 'openai')
+        // Respect the user's selected active provider: never silently hijack an inactive
+        // Gemini/OpenAI key when the user explicitly chose Claude, OpenRouter, Ollama, or Bridge.
+        const candidates = active
+          ? active.providerType === 'gemini' || active.providerType === 'openai'
             ? [active]
-            : []),
-          ...allProviders.filter(
-            (p) =>
-              (p.providerType === 'gemini' || p.providerType === 'openai') &&
-              p.id !== active?.id,
-          ),
-        ];
+            : []
+          : allProviders.filter(
+              (p) => p.providerType === 'gemini' || p.providerType === 'openai',
+            );
 
         let chosenProvider: (typeof candidates)[number] | null = null;
         let chosenKey: string | null = null;
         for (const p of candidates) {
-          const key = await getProviderApiKey(p);
+          const key = await loadProviderApiKey(p);
           if (key && key.trim()) {
             chosenProvider = p;
             chosenKey = key.trim();
@@ -202,9 +272,9 @@ export function useDirectVoiceSession(params: DirectVoiceSessionParams) {
         }
 
         if (cancelled) return;
-        const voiceSettings = getVoiceSettingsSync();
+        const voiceSettings = getVoiceSettings();
         const speakerphone = voiceSettings.preferredAudioOutput !== 'earpiece';
-        const memoryContext = localMemoryEngine.buildFastPromptContextSync(
+        const memoryContext = localMemoryEngine.buildPromptContextSync(
           sessionTitle,
           6,
         );
@@ -212,6 +282,17 @@ export function useDirectVoiceSession(params: DirectVoiceSessionParams) {
         const callbacks = {
           onReady: () => {
             if (cancelled) return;
+            if (!didConnectRef.current) {
+              didConnectRef.current = true;
+              answeredAtMsRef.current = Date.now();
+              void nativeIncomingCall.transitionCallState(
+                params.sessionId,
+                'in_progress',
+                null,
+                'voice_session',
+                false,
+              );
+            }
             setAgentReady(true);
             setStatus('connected');
             setConnectionStatus('connected');
@@ -219,7 +300,15 @@ export function useDirectVoiceSession(params: DirectVoiceSessionParams) {
           onAgentState: (next: 'connecting' | 'listening' | 'thinking' | 'speaking') => {
             if (cancelled) return;
             setAgentState(next);
-            setStatus(next === 'speaking' ? 'agent_speaking' : 'connected');
+            if (next === 'connecting') {
+              setStatus('connecting');
+              if (didConnectRef.current) {
+                setConnectionStatus('weak');
+              }
+            } else {
+              setStatus(next === 'speaking' ? 'agent_speaking' : 'connected');
+              setConnectionStatus('connected');
+            }
           },
           onTranscriptDelta: (
             id: string,
@@ -236,14 +325,30 @@ export function useDirectVoiceSession(params: DirectVoiceSessionParams) {
           },
           onEnded: () => {
             if (cancelled) return;
-            persistSessionTranscript(params.sessionId, sessionTitle, sessionPrompt, startedAtIso);
+            persistSessionTranscript(
+              params.sessionId,
+              sessionScheduleId,
+              sessionTitle,
+              sessionPrompt,
+              sessionDirection,
+              startedAtIso,
+            );
             onRemoteEndedRef.current?.();
           },
           onError: (msg: string) => {
             if (cancelled) return;
+            failureReasonRef.current = 'provider_ws_error';
             setError(msg);
             setStatus('error');
             setConnectionStatus('disconnected');
+            persistSessionTranscript(
+              params.sessionId,
+              sessionScheduleId,
+              sessionTitle,
+              sessionPrompt,
+              sessionDirection,
+              startedAtIso,
+            );
             onRemoteEndedRef.current?.();
           },
         };
@@ -256,7 +361,11 @@ export function useDirectVoiceSession(params: DirectVoiceSessionParams) {
               aiPrompt: sessionPrompt,
               memoryContext,
               isScheduledCallback: params.isScheduledCallback,
+              isMissedCallback: params.isMissedCallback,
+              isWakeWord: params.isWakeWord,
+              wakePhrase: params.wakePhrase,
               speakerphone,
+              signal: startAbort.signal,
               callbacks,
             });
             if (cancelled) {
@@ -270,12 +379,26 @@ export function useDirectVoiceSession(params: DirectVoiceSessionParams) {
             return;
           }
 
+          failureReasonRef.current = 'missing_provider_key';
+          persistSessionTranscript(
+            params.sessionId,
+            sessionScheduleId,
+            sessionTitle,
+            sessionPrompt,
+            sessionDirection,
+            startedAtIso,
+          );
           setStatus('disconnected');
           setAgentState('idle');
           setConnectionStatus('idle');
           setError('Connect an AI provider or pair your PC in Settings to talk.');
           onMissingKeyRef.current?.();
           return;
+        }
+
+        // Apply any pre-connect mute preference natively before audio capture begins
+        if (isMutedRef.current) {
+          directAudioBridge.setMuted(true);
         }
 
         const handle =
@@ -287,6 +410,9 @@ export function useDirectVoiceSession(params: DirectVoiceSessionParams) {
                 aiPrompt: sessionPrompt,
                 memoryContext,
                 isScheduledCallback: params.isScheduledCallback,
+                isMissedCallback: params.isMissedCallback,
+                isWakeWord: params.isWakeWord,
+                wakePhrase: params.wakePhrase,
                 speakerphone,
                 signal: startAbort.signal,
                 callbacks,
@@ -298,6 +424,9 @@ export function useDirectVoiceSession(params: DirectVoiceSessionParams) {
                 aiPrompt: sessionPrompt,
                 memoryContext,
                 isScheduledCallback: params.isScheduledCallback,
+                isMissedCallback: params.isMissedCallback,
+                isWakeWord: params.isWakeWord,
+                wakePhrase: params.wakePhrase,
                 speakerphone,
                 signal: startAbort.signal,
                 callbacks,
@@ -314,9 +443,18 @@ export function useDirectVoiceSession(params: DirectVoiceSessionParams) {
         }
       } catch (err) {
         if (cancelled) return;
+        failureReasonRef.current = 'audio_init_error';
         setError(formatSafeError(err, 'Unable to start direct voice'));
         setStatus('error');
         setConnectionStatus('disconnected');
+        persistSessionTranscript(
+          params.sessionId,
+          sessionScheduleId,
+          sessionTitle,
+          sessionPrompt,
+          sessionDirection,
+          startedAtIso,
+        );
         onRemoteEndedRef.current?.();
       }
     };
@@ -327,17 +465,29 @@ export function useDirectVoiceSession(params: DirectVoiceSessionParams) {
       cancelled = true;
       startAbort.abort();
       cancelActivePhoneAutomation('internal');
-      persistSessionTranscript(params.sessionId, sessionTitle, sessionPrompt, startedAtIso);
+      persistSessionTranscript(
+        params.sessionId,
+        sessionScheduleId,
+        sessionTitle,
+        sessionPrompt,
+        sessionDirection,
+        startedAtIso,
+      );
       handleRef.current?.close();
       handleRef.current = null;
       resetAudioLevel();
     };
   }, [
     params.aiPrompt,
+    params.direction,
     params.enabled,
+    params.isMissedCallback,
     params.isScheduledCallback,
+    params.isWakeWord,
+    params.scheduleId,
     params.sessionId,
     params.title,
+    params.wakePhrase,
     persistSessionTranscript,
     upsertMessage,
   ]);
@@ -367,6 +517,7 @@ export function useDirectVoiceSession(params: DirectVoiceSessionParams) {
     isMutedRef.current = false;
     resetAudioLevel();
     setIsMuted(false);
+    setError(null);
     setStatus('disconnected');
     setAgentState('idle');
     setAgentReady(false);

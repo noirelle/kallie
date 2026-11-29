@@ -2,15 +2,19 @@ import { Linking } from 'react-native';
 import { maskSecretForDisplay } from '../../../lib/storage/secureVault';
 import { AiProviderType } from '../../../types/database';
 import { directAudioBridge } from '../../calling/lib/directAudioBridge';
-import { OPENROUTER_PROVIDER_ID } from './openRouterAuth';
+import { OPENROUTER_PROVIDER_ID } from './openRouterClient';
 import {
-  getProviderApiKey,
-  listAiProvidersSync,
-  saveAiProviderConfig,
-} from './providerStore';
-import { PROVIDER_PRESETS } from './providerTypes';
+  loadProviderApiKey,
+  getProviders,
+  saveProvider,
+} from './providerRepo';
+import {
+  FREE_GEMINI_KEY_URL,
+  OPENROUTER_CONFIG,
+  PROVIDER_PRESETS,
+} from './providerConfig';
 
-export const FREE_GEMINI_KEY_URL = 'https://aistudio.google.com/apikey';
+export { FREE_GEMINI_KEY_URL };
 
 export interface DetectedClipboardKey {
   providerId?: string;
@@ -54,12 +58,9 @@ export function detectApiKeyFromText(rawText: string): DetectedClipboardKey | nu
       displayName: 'OpenRouter',
       apiKey,
       masked: maskSecretForDisplay(apiKey),
-      baseUrl: 'https://openrouter.ai/api/v1',
-      defaultModel: 'google/gemini-2.5-flash',
-      extraHeaders: {
-        'HTTP-Referer': 'https://kallie.app',
-        'X-Title': 'Kallie AI Companion',
-      },
+      baseUrl: OPENROUTER_CONFIG.baseUrl,
+      defaultModel: OPENROUTER_CONFIG.defaultModel,
+      extraHeaders: { ...OPENROUTER_CONFIG.headers },
     };
   }
 
@@ -99,13 +100,13 @@ export async function checkClipboardForApiKey(): Promise<DetectedClipboardKey | 
   const detected = detectApiKeyFromText(clipText);
   if (!detected) return null;
 
-  const existing = listAiProvidersSync().find((p) =>
+  const existing = getProviders().find((p) =>
     detected.providerId
       ? p.id === detected.providerId
       : p.providerType === detected.providerType,
   );
   if (existing) {
-    const savedKey = await getProviderApiKey(existing);
+    const savedKey = await loadProviderApiKey(existing);
     if (savedKey && savedKey.trim() === detected.apiKey) {
       return null;
     }
@@ -118,7 +119,7 @@ export async function saveDetectedClipboardKey(
   detected: DetectedClipboardKey,
   options?: { setActive?: boolean },
 ) {
-  return saveAiProviderConfig({
+  return saveProvider({
     id: detected.providerId,
     providerType: detected.providerType,
     displayName: detected.displayName,

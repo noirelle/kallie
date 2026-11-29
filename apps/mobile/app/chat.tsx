@@ -15,25 +15,25 @@ import { SlidersIcon, SparkIcon } from '../src/components/MonoIcons';
 import { MonoHeader, MonoPressable } from '../src/components/MonoUi';
 import { runLocalCompanionTurn } from '../src/features/ai/lib/agentOrchestrator';
 import {
-  getConversationMessagesSync,
-  getOrCreateDefaultConversationSync,
-} from '../src/features/ai/lib/conversationRepository';
+  getConversationMessages,
+  getOrCreateDefaultConversation,
+} from '../src/features/ai/lib/conversationRepo';
 import {
-  getActiveAiProviderSync,
-  subscribeAiProviders,
-} from '../src/features/ai/lib/providerStore';
+  getActiveProvider,
+  subscribeProviders,
+} from '../src/features/ai/lib/providerRepo';
 import { SendIcon } from '../src/features/calling/components/CallIcons';
-import { MONO, RADIUS, TYPE } from '../src/theme/monoTheme';
+import { MONO, RADIUS, TYPE } from '../src/theme/mono';
 import { ChatMessageRecord } from '../src/types/database';
 
 export default function LocalChatScreen() {
   const router = useRouter();
-  const [provider, setProvider] = useState(() => getActiveAiProviderSync());
+  const [provider, setProvider] = useState(() => getActiveProvider());
   const conversationRef = useRef(
-    getOrCreateDefaultConversationSync(provider?.id ?? null, provider?.defaultModel ?? null),
+    getOrCreateDefaultConversation(provider?.id ?? null, provider?.defaultModel ?? null),
   );
   const [messages, setMessages] = useState<ChatMessageRecord[]>(() =>
-    getConversationMessagesSync(conversationRef.current.id),
+    getConversationMessages(conversationRef.current.id),
   );
   const [draft, setDraft] = useState('');
   const [streamingText, setStreamingText] = useState('');
@@ -49,13 +49,13 @@ export default function LocalChatScreen() {
   }, []);
 
   useEffect(() => {
-    return subscribeAiProviders(() => {
-      setProvider(getActiveAiProviderSync());
+    return subscribeProviders(() => {
+      setProvider(getActiveProvider());
     });
   }, []);
 
   const refreshMessages = useCallback(() => {
-    setMessages(getConversationMessagesSync(conversationRef.current.id));
+    setMessages(getConversationMessages(conversationRef.current.id));
   }, []);
 
   const handleSend = useCallback(async () => {

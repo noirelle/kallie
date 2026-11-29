@@ -8,18 +8,39 @@ interface NativeDirectAudioModule {
   ) => Promise<{
     aecEnabled: boolean;
     nsEnabled: boolean;
+    dspEnabled?: boolean;
+    rnnoiseEnabled?: boolean;
+    usingExternalHeadset?: boolean;
     inputSampleRate: number;
     outputSampleRate: number;
   }>;
   playPcmChunk: (base64Pcm: string) => void;
   clearPlayback: () => void;
   setMuted: (isMuted: boolean) => void;
+  setUplinkStreaming?: (enabled: boolean) => void;
+  setCapturePausedForStt?: (paused: boolean) => void;
   setSpeakerphone: (enabled: boolean) => void;
   prepareVoiceAudioRoute?: (speakerphone: boolean) => void;
   releaseVoiceAudioRoute?: () => void;
+  prewarmTts?: () => void;
   stopSession: () => Promise<boolean>;
+  connectRealtimeSocket?: (
+    sessionId: string,
+    protocol: string,
+    url: string,
+    headers: Record<string, string> | null,
+  ) => void;
+  sendRealtimeJson?: (sessionId: string, json: string) => void;
+  closeRealtimeSocket?: (sessionId: string | null) => void;
   getClipboardText?: () => Promise<string>;
   startSpeechListening?: (localeTag: string) => Promise<boolean>;
+  startSpeechListeningWithOptions?: (
+    localeTag: string,
+    languageMode: string,
+    silenceMs: number,
+    preferOnDevice: boolean,
+    biasingStrings: string[],
+  ) => Promise<boolean>;
   stopSpeechListening?: () => void;
   speakText?: (text: string, utteranceId: string, flush: boolean) => Promise<boolean>;
   stopSpeaking?: () => void;
@@ -43,6 +64,32 @@ export const directAudioBridge = {
         typeof nativeMod.startSpeechListening === 'function' &&
         typeof nativeMod.speakText === 'function',
     );
+  },
+
+  isNativeRealtimeAvailable(): boolean {
+    return Boolean(
+      nativeMod &&
+        typeof nativeMod.connectRealtimeSocket === 'function' &&
+        typeof nativeMod.sendRealtimeJson === 'function' &&
+        typeof nativeMod.closeRealtimeSocket === 'function',
+    );
+  },
+
+  connectRealtimeSocket(
+    sessionId: string,
+    protocol: 'gemini' | 'openai',
+    url: string,
+    headers?: Record<string, string>,
+  ): void {
+    nativeMod?.connectRealtimeSocket?.(sessionId, protocol, url, headers ?? null);
+  },
+
+  sendRealtimeJson(sessionId: string, json: string): void {
+    nativeMod?.sendRealtimeJson?.(sessionId, json);
+  },
+
+  closeRealtimeSocket(sessionId?: string): void {
+    nativeMod?.closeRealtimeSocket?.(sessionId ?? null);
   },
 
   async start(options: {
@@ -74,6 +121,14 @@ export const directAudioBridge = {
     nativeMod?.setMuted(muted);
   },
 
+  setUplinkStreaming(enabled: boolean): void {
+    nativeMod?.setUplinkStreaming?.(enabled);
+  },
+
+  setCapturePausedForStt(paused: boolean): void {
+    nativeMod?.setCapturePausedForStt?.(paused);
+  },
+
   setSpeakerphone(enabled: boolean): void {
     nativeMod?.setSpeakerphone(enabled);
   },
@@ -84,6 +139,10 @@ export const directAudioBridge = {
 
   releaseVoiceAudioRoute(): void {
     nativeMod?.releaseVoiceAudioRoute?.();
+  },
+
+  prewarmTts(): void {
+    nativeMod?.prewarmTts?.();
   },
 
   async stop(): Promise<void> {
@@ -101,11 +160,30 @@ export const directAudioBridge = {
     }
   },
 
-  async startSpeechListening(localeTag = 'en-US'): Promise<boolean> {
+  async startSpeechListening(localeTag = 'en-PH'): Promise<boolean> {
     if (!nativeMod?.startSpeechListening) {
       throw new Error('Native Android speech recognition is not available in this build.');
     }
     return nativeMod.startSpeechListening(localeTag);
+  },
+
+  async startSpeechListeningWithOptions(options: {
+    localeTag: string;
+    languageMode?: string;
+    silenceMs?: number;
+    preferOnDevice?: boolean;
+    biasingStrings?: string[];
+  }): Promise<boolean> {
+    if (nativeMod?.startSpeechListeningWithOptions) {
+      return nativeMod.startSpeechListeningWithOptions(
+        options.localeTag,
+        options.languageMode || 'auto',
+        options.silenceMs ?? 550,
+        options.preferOnDevice !== false,
+        options.biasingStrings || [],
+      );
+    }
+    return this.startSpeechListening(options.localeTag);
   },
 
   stopSpeechListening(): void {
@@ -125,6 +203,48 @@ export const directAudioBridge = {
     if (!emitter) return () => {};
     const sub = emitter.addListener('KallieAudioChunk', (raw) => {
       listener(raw as { pcmBase64: string; level: number });
+    });
+    return () => sub.remove();
+  },
+
+  onMicLevel(listener: (event: { level: number }) => void): () => void {
+    if (!emitter) return () => {};
+    const sub = emitter.addListener('KallieMicLevel', (raw) => {
+      listener(raw as { level: number });
+    });
+    return () => sub.remove();
+  },
+
+  onRealtimeOpen(listener: (event: { sessionId: string }) => void): () => void {
+    if (!emitter) return () => {};
+    const sub = emitter.addListener('KallieRealtimeOpen', (raw) => {
+      listener(raw as { sessionId: string });
+    });
+    return () => sub.remove();
+  },
+
+  onRealtimeMessage(listener: (event: { sessionId: string; data: string }) => void): () => void {
+    if (!emitter) return () => {};
+    const sub = emitter.addListener('KallieRealtimeMessage', (raw) => {
+      listener(raw as { sessionId: string; data: string });
+    });
+    return () => sub.remove();
+  },
+
+  onRealtimeError(listener: (event: { sessionId: string; message: string }) => void): () => void {
+    if (!emitter) return () => {};
+    const sub = emitter.addListener('KallieRealtimeError', (raw) => {
+      listener(raw as { sessionId: string; message: string });
+    });
+    return () => sub.remove();
+  },
+
+  onRealtimeClose(
+    listener: (event: { sessionId: string; code: number; reason: string }) => void,
+  ): () => void {
+    if (!emitter) return () => {};
+    const sub = emitter.addListener('KallieRealtimeClose', (raw) => {
+      listener(raw as { sessionId: string; code: number; reason: string });
     });
     return () => sub.remove();
   },
@@ -159,10 +279,12 @@ export const directAudioBridge = {
     return () => sub.remove();
   },
 
-  onSpeechResult(listener: (event: { text: string }) => void): () => void {
+  onSpeechResult(
+    listener: (event: { text: string; alternatives?: string[] }) => void,
+  ): () => void {
     if (!emitter) return () => {};
     const sub = emitter.addListener('KallieSpeechResult', (raw) => {
-      listener(raw as { text: string });
+      listener(raw as { text: string; alternatives?: string[] });
     });
     return () => sub.remove();
   },

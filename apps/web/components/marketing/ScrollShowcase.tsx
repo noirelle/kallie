@@ -9,6 +9,7 @@ import {
   useSpring,
   useTransform,
 } from 'motion/react';
+import { siteConfig } from '@/lib/siteConfig';
 
 const HERO_TAGLINE_WORDS =
   'A PRIVATE, LOCAL-FIRST AI COMPANION THAT LIVES ON YOUR ANDROID DEVICE.'.split(' ');
@@ -247,7 +248,7 @@ export function ScrollShowcase() {
           KALLIE / ANDROID
         </span>
         <a
-          href="https://github.com/noirelle/kallie/releases/latest"
+          href={siteConfig.latestReleaseUrl}
           target="_blank"
           rel="noopener noreferrer"
           className="border border-white/25 bg-black px-4 py-2 font-mono text-[10px] font-semibold tracking-[0.2em] text-white uppercase transition-colors hover:bg-white hover:text-black"
@@ -452,7 +453,7 @@ export function ScrollShowcase() {
 
               <div className="mt-8 flex flex-wrap items-center gap-3">
                 <a
-                  href="https://github.com/noirelle/kallie/releases/latest"
+                  href={siteConfig.latestReleaseUrl}
                   target="_blank"
                   rel="noopener noreferrer"
                   className="inline-flex items-center gap-3 bg-white px-7 py-3.5 font-mono text-xs font-bold tracking-[0.18em] text-black uppercase transition-colors hover:bg-zinc-200"
@@ -462,7 +463,7 @@ export function ScrollShowcase() {
                 </a>
 
                 <a
-                  href="https://github.com/noirelle/kallie"
+                  href={siteConfig.repoUrl}
                   target="_blank"
                   rel="noopener noreferrer"
                   className="inline-flex items-center border border-white/20 px-6 py-3.5 font-mono text-xs font-semibold tracking-[0.18em] text-zinc-200 uppercase transition-colors hover:border-white/50 hover:text-white"
@@ -474,7 +475,7 @@ export function ScrollShowcase() {
 
             <div className="flex flex-col items-center md:col-span-5 md:items-end">
               <a
-                href="https://github.com/noirelle/kallie/releases/latest"
+                href={siteConfig.latestReleaseUrl}
                 target="_blank"
                 rel="noopener noreferrer"
                 className="border border-white/20 bg-white p-3 transition-opacity hover:opacity-90"
@@ -496,7 +497,7 @@ export function ScrollShowcase() {
             <span>© 2026 Kallie</span>
             <div className="flex items-center gap-6">
               <a
-                href="https://github.com/noirelle/kallie/releases"
+                href={siteConfig.releasesUrl}
                 target="_blank"
                 rel="noopener noreferrer"
                 className="transition-colors hover:text-white"
@@ -504,7 +505,7 @@ export function ScrollShowcase() {
                 Releases
               </a>
               <a
-                href="https://github.com/noirelle/kallie"
+                href={siteConfig.repoUrl}
                 target="_blank"
                 rel="noopener noreferrer"
                 className="transition-colors hover:text-white"

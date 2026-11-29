@@ -1,15 +1,24 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { Platform, Vibration } from 'react-native';
-import { CallSession } from '../../../types/database';
+import { Platform } from 'react-native';
+import { DB_CONFIG } from '../../../lib/db';
+import { CallDirection, CallSession } from '../../../types/database';
+import {
+  markMissedCallsSeen,
+  reconcileNativeCallEvents,
+  saveCallSession,
+} from '../lib/historyRepo';
 import {
   IncomingCallIntentEvent,
   nativeIncomingCall,
 } from '../lib/nativeIncomingCall';
 
-const RING_TIMEOUT_MS = 35_000;
+// Authoritative missed-call timeout runs natively at 35s; JS keeps a 37s defensive fallback
+// that invokes the exact same atomic native CAS (zero duplicates).
+const JS_MISSED_FALLBACK_MS = 37_000;
 
 function createLocalReminderSession(payload: {
   sessionId: string;
+  scheduleId?: string;
   title?: string;
   aiPrompt?: string;
 }): CallSession {
@@ -17,32 +26,42 @@ function createLocalReminderSession(payload: {
   const customPrompt = payload.aiPrompt?.trim();
   return {
     id: payload.sessionId,
-    schedule_id: payload.sessionId,
-    room_name: '',
+    scheduleId: payload.scheduleId || null,
+    roomName: DB_CONFIG.defaultRoomName,
     title: payload.title || 'Kallie Reminder',
-    ai_prompt:
+    aiPrompt:
       customPrompt ||
       (payload.title
         ? `Follow up warmly on their local scheduled reminder: "${payload.title}".`
         : 'Follow up warmly on their scheduled local reminder.'),
     status: 'ringing',
-    started_at: null,
-    ended_at: null,
+    direction: 'incoming',
+    rangAt: now,
+    startedAt: null,
+    endedAt: null,
     transcript: [],
     summary: null,
-    created_at: now,
-    updated_at: now,
+    createdAt: now,
+    updatedAt: now,
   };
 }
 
 export interface UseIncomingCallCallbacks {
   activeSessionId?: string | null;
   onStartScheduledCallback: (payload: {
+    sessionId?: string;
+    scheduleId?: string | null;
     title: string;
     aiPrompt: string;
+    direction?: CallDirection;
+    isMissedCallback?: boolean;
+    isWakeWord?: boolean;
+    wakePhrase?: string;
+    forceShowOrb?: boolean;
     openUi: boolean;
   }) => Promise<boolean>;
   onOpenActiveCall: () => void;
+  onOpenCallHistory?: () => void;
   onHangUpSession: (sessionId?: string) => void;
 }
 
@@ -51,17 +70,18 @@ export interface UseIncomingCallCallbacks {
  * Supabase Realtime or cloud push dependency.
  */
 export function useIncomingCall(callbacks: UseIncomingCallCallbacks) {
-  const initialPendingRef = useRef<IncomingCallIntentEvent | null | undefined>(undefined);
-  if (initialPendingRef.current === undefined) {
-    initialPendingRef.current =
-      Platform.OS === 'android' ? nativeIncomingCall.consumePendingCallIntentSync() : null;
-  }
+  const initialPendingRef = useRef<IncomingCallIntentEvent | null>(null);
+  const consumedSyncRef = useRef(false);
 
   const [incomingSession, setIncomingSession] = useState<CallSession | null>(() => {
-    const initial = initialPendingRef.current;
-    if (initial && initial.action === 'show' && initial.sessionId) {
+    if (Platform.OS !== 'android' || consumedSyncRef.current) return null;
+    consumedSyncRef.current = true;
+    const initial = nativeIncomingCall.consumePendingCallIntentSync();
+    initialPendingRef.current = initial;
+    if (initial && initial.action === 'show' && initial.sessionId && !callbacks.activeSessionId) {
       return createLocalReminderSession({
         sessionId: initial.sessionId,
+        scheduleId: initial.scheduleId,
         title: initial.title,
         aiPrompt: initial.aiPrompt,
       });
@@ -70,16 +90,13 @@ export function useIncomingCall(callbacks: UseIncomingCallCallbacks) {
   });
   const [processing, setProcessing] = useState(false);
 
+  const incomingSessionRef = useRef<CallSession | null>(incomingSession);
+  incomingSessionRef.current = incomingSession;
   const handledSessionsRef = useRef<Set<string>>(new Set());
+  const handledHangupsRef = useRef<Set<string>>(new Set());
   const processingRef = useRef(false);
   const callbacksRef = useRef(callbacks);
   callbacksRef.current = callbacks;
-
-  const stopRingingFeedback = useCallback(() => {
-    if (Platform.OS === 'android') {
-      Vibration.cancel();
-    }
-  }, []);
 
   const markHandled = useCallback((sessionId: string) => {
     handledSessionsRef.current.add(sessionId);
@@ -89,13 +106,16 @@ export function useIncomingCall(callbacks: UseIncomingCallCallbacks) {
     }
   }, []);
 
-  const dismissSession = useCallback(
+  const clearIncomingUi = useCallback(
     (sessionId: string) => {
       markHandled(sessionId);
       nativeIncomingCall.dismissIncomingCall(sessionId);
       setIncomingSession((current) =>
         current && current.id === sessionId ? null : current,
       );
+      if (Platform.OS === 'android' && !callbacksRef.current.activeSessionId) {
+        nativeIncomingCall.setCallLockScreenMode(false);
+      }
     },
     [markHandled],
   );
@@ -103,12 +123,15 @@ export function useIncomingCall(callbacks: UseIncomingCallCallbacks) {
   const handleNativeIntent = useCallback(
     async (event: IncomingCallIntentEvent) => {
       if (!event.action) return;
-      const { action, sessionId, title, aiPrompt } = event;
+      const { action, sessionId, scheduleId, title, aiPrompt } = event;
 
       if (action === 'hangup') {
+        const hangupKey = sessionId || '__active__';
+        if (handledHangupsRef.current.has(hangupKey)) return;
+        handledHangupsRef.current.add(hangupKey);
+        setTimeout(() => handledHangupsRef.current.delete(hangupKey), 1500);
         if (sessionId) markHandled(sessionId);
         setIncomingSession(null);
-        stopRingingFeedback();
         callbacksRef.current.onHangUpSession(sessionId || undefined);
         return;
       }
@@ -119,10 +142,80 @@ export function useIncomingCall(callbacks: UseIncomingCallCallbacks) {
         return;
       }
 
+      if (action === 'wake_word') {
+        if (callbacksRef.current.activeSessionId) {
+          if (aiPrompt === 'wake_locked') {
+            callbacksRef.current.onOpenActiveCall();
+          }
+          return;
+        }
+        const phrase = title || 'Hello Kallie';
+        const wasLocked = aiPrompt === 'wake_locked';
+        await callbacksRef.current.onStartScheduledCallback({
+          title: phrase,
+          aiPrompt:
+            'Hands-free wake word activation. Greet warmly like a loving partner and ask how you can help.',
+          direction: 'outgoing',
+          isWakeWord: true,
+          wakePhrase: phrase,
+          forceShowOrb: !wasLocked,
+          openUi: wasLocked,
+        });
+        if (!wasLocked) {
+          nativeIncomingCall.moveToBackground();
+        }
+        return;
+      }
+
+      if (action === 'open_call_history') {
+        void reconcileNativeCallEvents().then(() => {
+          if (sessionId) {
+            markMissedCallsSeen(sessionId);
+          }
+        });
+        callbacksRef.current.onOpenCallHistory?.();
+        return;
+      }
+
+      if (action === 'callback_missed') {
+        void reconcileNativeCallEvents().then(() => {
+          if (sessionId) {
+            markMissedCallsSeen(sessionId);
+          }
+        });
+        if (callbacksRef.current.activeSessionId) {
+          callbacksRef.current.onOpenActiveCall();
+          return;
+        }
+        const placeholder = createLocalReminderSession({
+          sessionId: sessionId || `cb_${Date.now()}`,
+          scheduleId,
+          title,
+          aiPrompt,
+        });
+        // Omit sessionId so ActiveCallContext mints a fresh outgoing UUID and leaves the missed row untouched
+        await callbacksRef.current.onStartScheduledCallback({
+          scheduleId: placeholder.scheduleId,
+          title: placeholder.title,
+          aiPrompt: placeholder.aiPrompt,
+          direction: 'outgoing',
+          isMissedCallback: true,
+          openUi: true,
+        });
+        return;
+      }
+
       if (!sessionId) return;
 
+      if (action === 'missed_timeout') {
+        clearIncomingUi(sessionId);
+        void reconcileNativeCallEvents();
+        return;
+      }
+
       if (action === 'decline') {
-        dismissSession(sessionId);
+        clearIncomingUi(sessionId);
+        void reconcileNativeCallEvents();
         return;
       }
 
@@ -131,24 +224,39 @@ export function useIncomingCall(callbacks: UseIncomingCallCallbacks) {
           if (action === 'answer') callbacksRef.current.onOpenActiveCall();
           return;
         }
+        if (callbacksRef.current.activeSessionId) {
+          nativeIncomingCall.dismissIncomingCall(sessionId);
+          setIncomingSession(null);
+          if (action === 'answer') callbacksRef.current.onOpenActiveCall();
+          return;
+        }
+
         markHandled(sessionId);
         nativeIncomingCall.dismissIncomingCall(sessionId);
-        stopRingingFeedback();
         setIncomingSession(null);
 
         processingRef.current = true;
         setProcessing(true);
         try {
-          const placeholder = createLocalReminderSession({ sessionId, title, aiPrompt });
+          const placeholder = createLocalReminderSession({
+            sessionId,
+            scheduleId,
+            title,
+            aiPrompt,
+          });
           const started = await callbacksRef.current.onStartScheduledCallback({
+            sessionId: placeholder.id,
+            scheduleId: placeholder.scheduleId,
             title: placeholder.title,
-            aiPrompt: placeholder.ai_prompt,
+            aiPrompt: placeholder.aiPrompt,
+            direction: 'incoming',
             openUi: action === 'answer',
           });
-          if (started && action === 'answer_background' && Platform.OS === 'android') {
-            setTimeout(() => {
-              nativeIncomingCall.moveToBackground();
-            }, 450);
+          if (!started) {
+            handledSessionsRef.current.delete(sessionId);
+            if (Platform.OS === 'android') {
+              nativeIncomingCall.setCallLockScreenMode(false);
+            }
           }
         } finally {
           processingRef.current = false;
@@ -157,49 +265,60 @@ export function useIncomingCall(callbacks: UseIncomingCallCallbacks) {
         return;
       }
 
+      // action === 'show'
       if (handledSessionsRef.current.has(sessionId)) {
         nativeIncomingCall.dismissIncomingCall(sessionId);
         return;
       }
+      if (callbacksRef.current.activeSessionId) {
+        nativeIncomingCall.dismissIncomingCall(sessionId);
+        return;
+      }
+      if (incomingSessionRef.current?.id === sessionId) {
+        return;
+      }
 
-      setIncomingSession(createLocalReminderSession({ sessionId, title, aiPrompt }));
+      setIncomingSession(
+        createLocalReminderSession({ sessionId, scheduleId, title, aiPrompt }),
+      );
     },
-    [dismissSession, markHandled, stopRingingFeedback],
+    [clearIncomingUi, markHandled],
   );
 
   useEffect(() => {
     if (!incomingSession) {
-      stopRingingFeedback();
-      if (Platform.OS === 'android') {
-        nativeIncomingCall.setKeepScreenOn(false);
+      if (Platform.OS === 'android' && !callbacksRef.current.activeSessionId) {
+        nativeIncomingCall.setCallLockScreenMode(false);
       }
       return;
     }
     if (Platform.OS === 'android') {
-      nativeIncomingCall.setKeepScreenOn(true);
-      Vibration.vibrate([0, 450, 1000], true);
+      nativeIncomingCall.setCallLockScreenMode(true);
     }
     const id = incomingSession.id;
-    const timer = setTimeout(() => dismissSession(id), RING_TIMEOUT_MS);
+    const timer = setTimeout(() => {
+      // Defensive fallback past native 35s timeout: delegates to atomic native CAS (zero duplicates)
+      nativeIncomingCall.triggerMissedCallTimeoutIfRinging(id);
+      clearIncomingUi(id);
+      void reconcileNativeCallEvents();
+    }, JS_MISSED_FALLBACK_MS);
     return () => {
       clearTimeout(timer);
-      stopRingingFeedback();
-      if (Platform.OS === 'android') {
-        nativeIncomingCall.setKeepScreenOn(false);
+      if (Platform.OS === 'android' && !callbacksRef.current.activeSessionId) {
+        nativeIncomingCall.setCallLockScreenMode(false);
       }
     };
-  }, [dismissSession, incomingSession, stopRingingFeedback]);
+  }, [clearIncomingUi, incomingSession]);
 
   useEffect(() => {
     if (Platform.OS !== 'android') return;
     let mounted = true;
+    nativeIncomingCall.setIntentListenerReady(true);
 
     const initial = initialPendingRef.current;
+    initialPendingRef.current = null;
     if (initial && initial.action !== 'show') {
-      initialPendingRef.current = null;
       void handleNativeIntent(initial);
-    } else {
-      initialPendingRef.current = null;
     }
 
     void nativeIncomingCall.consumePendingCallIntent().then((pending) => {
@@ -212,6 +331,7 @@ export function useIncomingCall(callbacks: UseIncomingCallCallbacks) {
     });
     return () => {
       mounted = false;
+      nativeIncomingCall.setIntentListenerReady(false);
       unsubscribe();
     };
   }, [handleNativeIntent]);
@@ -220,36 +340,72 @@ export function useIncomingCall(callbacks: UseIncomingCallCallbacks) {
     if (!incomingSession || processingRef.current) return false;
     const session = incomingSession;
     markHandled(session.id);
+    void nativeIncomingCall.transitionCallState(
+      session.id,
+      'connecting',
+      null,
+      'js_modal',
+      false,
+    );
     nativeIncomingCall.dismissIncomingCall(session.id);
-    stopRingingFeedback();
     setIncomingSession(null);
 
     processingRef.current = true;
     setProcessing(true);
     try {
-      return await callbacksRef.current.onStartScheduledCallback({
+      const started = await callbacksRef.current.onStartScheduledCallback({
+        sessionId: session.id,
+        scheduleId: session.scheduleId,
         title: session.title,
-        aiPrompt: session.ai_prompt,
+        aiPrompt: session.aiPrompt,
+        direction: 'incoming',
         openUi: true,
       });
+      if (!started) {
+        handledSessionsRef.current.delete(session.id);
+        if (Platform.OS === 'android') {
+          nativeIncomingCall.setCallLockScreenMode(false);
+        }
+      }
+      return started;
     } catch {
+      handledSessionsRef.current.delete(session.id);
+      if (Platform.OS === 'android') {
+        nativeIncomingCall.setCallLockScreenMode(false);
+      }
       return false;
     } finally {
       processingRef.current = false;
       setProcessing(false);
     }
-  }, [incomingSession, markHandled, stopRingingFeedback]);
+  }, [incomingSession, markHandled]);
 
   const declineIncomingCall = useCallback(async () => {
     if (!incomingSession || processingRef.current) return;
-    dismissSession(incomingSession.id);
-    stopRingingFeedback();
-  }, [dismissSession, incomingSession, stopRingingFeedback]);
+    const session = incomingSession;
+    const nowIso = new Date().toISOString();
+    void nativeIncomingCall.transitionCallState(
+      session.id,
+      'declined',
+      null,
+      'js_modal',
+      false,
+    );
+    saveCallSession({
+      ...session,
+      status: 'declined',
+      direction: 'incoming',
+      endedAt: nowIso,
+      outcomeSource: 'js_modal',
+      updatedAt: nowIso,
+    });
+    clearIncomingUi(session.id);
+  }, [clearIncomingUi, incomingSession]);
 
   return {
     incomingSession,
     processing,
-    dismissSession,
+    dismissSession: clearIncomingUi,
     acceptIncomingCall,
     declineIncomingCall,
   };

@@ -6,6 +6,7 @@ import {
   permissionManager,
   PermissionSnapshot,
   SUPPORTS_FULL_SCREEN_INTENT_TOGGLE,
+  SUPPORTS_RESTRICTED_SETTINGS_GUIDE,
 } from '../lib/permissionManager';
 
 export function usePermissions(options?: { syncOnResume?: boolean }) {
@@ -40,6 +41,10 @@ export function usePermissions(options?: { syncOnResume?: boolean }) {
     await permissionManager.openSystemSettings(id);
   }, []);
 
+  const openAppDetailsSettings = useCallback(async () => {
+    await permissionManager.openAppDetailsSettings();
+  }, []);
+
   const refreshPermissions = useCallback(async () => {
     return permissionManager.refreshAll();
   }, []);
@@ -51,6 +56,10 @@ export function usePermissions(options?: { syncOnResume?: boolean }) {
       fullScreenIntent:
         !SUPPORTS_FULL_SCREEN_INTENT_TOGGLE ||
         snapshot.statuses.fullScreenIntent === 'granted',
+      exactAlarms: snapshot.statuses.exactAlarms === 'granted',
+      batteryOptimization: snapshot.statuses.batteryOptimization === 'granted',
+      overlay: snapshot.statuses.overlay === 'granted',
+      bluetoothConnect: snapshot.statuses.bluetoothConnect === 'granted',
       camera: snapshot.statuses.camera === 'granted',
       accessibility: snapshot.statuses.accessibility === 'granted',
       notificationAccess: snapshot.statuses.notificationAccess === 'granted',
@@ -69,6 +78,14 @@ export function usePermissions(options?: { syncOnResume?: boolean }) {
     const revokedPermissions = PERMISSION_DESCRIPTORS.filter(
       (d) => d.supported && snapshot.meta[d.id].revoked,
     );
+    const degradedPermissions = PERMISSION_DESCRIPTORS.filter(
+      (d) => d.supported && snapshot.statuses[d.id] === 'degraded',
+    );
+    const needsRestrictedSettingsGuide =
+      SUPPORTS_RESTRICTED_SETTINGS_GUIDE &&
+      snapshot.installSource?.isSideloaded === true &&
+      (snapshot.statuses.accessibility !== 'granted' ||
+        snapshot.statuses.notificationAccess !== 'granted');
 
     return {
       permissions,
@@ -81,6 +98,8 @@ export function usePermissions(options?: { syncOnResume?: boolean }) {
         permissions.fullScreenIntent,
       missingRequired,
       revokedPermissions,
+      degradedPermissions,
+      needsRestrictedSettingsGuide,
     };
   }, [snapshot]);
 
@@ -89,10 +108,13 @@ export function usePermissions(options?: { syncOnResume?: boolean }) {
     statuses: snapshot.statuses,
     meta: snapshot.meta,
     busyKey: snapshot.busyKey,
+    installSource: snapshot.installSource,
     supportsFullScreenIntentToggle: SUPPORTS_FULL_SCREEN_INTENT_TOGGLE,
+    supportsRestrictedSettingsGuide: SUPPORTS_RESTRICTED_SETTINGS_GUIDE,
     ...derived,
     togglePermission,
     openSettings,
+    openAppDetailsSettings,
     refreshPermissions,
   };
 }

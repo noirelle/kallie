@@ -2,11 +2,11 @@ import { useFocusEffect } from 'expo-router';
 import { useCallback, useEffect, useState } from 'react';
 import { AppState } from 'react-native';
 import {
-  getActiveAiProviderSync,
-  getProviderApiKey,
-  subscribeAiProviders,
-} from '../../ai/lib/providerStore';
-import { PROVIDER_PRESETS } from '../../ai/lib/providerTypes';
+  getActiveProvider,
+  loadProviderApiKey,
+  subscribeProviders,
+} from '../../ai/lib/providerRepo';
+import { PROVIDER_PRESETS } from '../../ai/lib/providerConfig';
 import { usePermissions } from '../../permissions/hooks/usePermissions';
 import { permissionManager } from '../../permissions/lib/permissionManager';
 import { AiProviderConfig } from '../../../types/database';
@@ -32,13 +32,13 @@ export function useAppReadiness(): AppReadinessState {
   });
 
   const [activeProvider, setActiveProvider] = useState<AiProviderConfig | null>(() =>
-    getActiveAiProviderSync(),
+    getActiveProvider(),
   );
   const [providerHydrated, setProviderHydrated] = useState(false);
   const [providerConfigured, setProviderConfigured] = useState(false);
 
   const checkProvider = useCallback(async () => {
-    const active = getActiveAiProviderSync();
+    const active = getActiveProvider();
     setActiveProvider(active);
     if (!active) {
       setProviderConfigured(false);
@@ -55,7 +55,7 @@ export function useAppReadiness(): AppReadinessState {
       return;
     }
 
-    const key = await getProviderApiKey(active);
+    const key = await loadProviderApiKey(active);
     setProviderConfigured(Boolean(key && key.trim().length > 0));
     setProviderHydrated(true);
   }, []);
@@ -66,7 +66,7 @@ export function useAppReadiness(): AppReadinessState {
 
   useEffect(() => {
     void checkProvider();
-    return subscribeAiProviders(() => {
+    return subscribeProviders(() => {
       void checkProvider();
     });
   }, [checkProvider]);

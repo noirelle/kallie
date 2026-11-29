@@ -11,8 +11,8 @@ import {
 } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { CloseIcon, FlashIcon } from '../../../components/MonoIcons';
-import { MONO, RADIUS, TYPE } from '../../../theme/monoTheme';
-import { parsePairingUri } from '../lib/desktopBridgeClient';
+import { MONO, RADIUS, TYPE } from '../../../theme/mono';
+import { parsePairingUri } from '../lib/desktopClient';
 
 interface QrScannerModalProps {
   visible: boolean;

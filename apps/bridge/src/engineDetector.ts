@@ -2,6 +2,7 @@ import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { bridgeRuntimeConfig } from './runtimeConfig.js';
 
 export interface DetectedEngine {
   id: string;
@@ -145,7 +146,7 @@ function probeCliVersion(
     const needsShell = IS_WIN && /\.(cmd|bat)$/i.test(resolvedPath);
     const res = spawnSync(resolvedPath, args, {
       encoding: 'utf8',
-      timeout: 3500,
+      timeout: bridgeRuntimeConfig.cliProbeTimeoutMs,
       shell: needsShell,
       windowsHide: true,
     });
@@ -165,8 +166,8 @@ function probeCliVersion(
 
 async function listOllamaLocalModels(): Promise<Array<{ id: string; label: string }>> {
   try {
-    const res = await fetch('http://127.0.0.1:11434/api/tags', {
-      signal: AbortSignal.timeout(1500),
+    const res = await fetch(`${bridgeRuntimeConfig.ollamaBaseUrl}/api/tags`, {
+      signal: AbortSignal.timeout(bridgeRuntimeConfig.ollamaProbeTimeoutMs),
     });
     if (!res.ok) return [];
     const data = (await res.json()) as { models?: Array<{ name?: string }> };

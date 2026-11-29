@@ -1,5 +1,6 @@
 import { spawn } from 'node:child_process';
 import { resolveExecutableOnPath } from './engineDetector.js';
+import { bridgeRuntimeConfig } from './runtimeConfig.js';
 
 export interface BridgeChatMessage {
   role: 'system' | 'user' | 'assistant' | 'tool';
@@ -80,7 +81,7 @@ async function runOllamaStream(
   onTextDelta: (delta: string) => void,
   signal?: AbortSignal,
 ): Promise<void> {
-  const res = await fetch('http://127.0.0.1:11434/api/chat', {
+  const res = await fetch(`${bridgeRuntimeConfig.ollamaBaseUrl}/api/chat`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({

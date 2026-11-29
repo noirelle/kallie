@@ -6,6 +6,7 @@ import path from 'node:path';
 import QRCode from 'qrcode';
 import { DetectedEngine, detectInstalledEngines } from './engineDetector.js';
 import { BridgeChatMessage, runDesktopEngineStream } from './engineRunner.js';
+import { bridgeRuntimeConfig } from './runtimeConfig.js';
 
 export interface BridgeConfig {
   token: string;
@@ -21,7 +22,7 @@ export interface BridgeServerOptions {
   rotateToken?: boolean;
 }
 
-const DEFAULT_CONFIG_PATH = path.join(os.homedir(), '.kallie-bridge', 'config.json');
+const DEFAULT_CONFIG_PATH = bridgeRuntimeConfig.defaultConfigPath;
 
 export function loadOrCreateBridgeConfig(
   configPath = DEFAULT_CONFIG_PATH,
@@ -106,7 +107,7 @@ function readJsonBody(req: IncomingMessage): Promise<Record<string, any>> {
     let raw = '';
     req.on('data', (chunk) => {
       raw += chunk;
-      if (raw.length > 2 * 1024 * 1024) {
+      if (raw.length > bridgeRuntimeConfig.maxBodyBytes) {
         reject(new Error('Request payload too large'));
       }
     });
@@ -205,13 +206,13 @@ function renderPairingHtml(params: {
 }
 
 export async function createBridgeServer(options: BridgeServerOptions = {}) {
-  const port = options.port ?? Number(process.env.PORT || 4789);
-  const host = options.host || '0.0.0.0';
+  const port = options.port ?? bridgeRuntimeConfig.defaultPort;
+  const host = options.host || bridgeRuntimeConfig.defaultHost;
   const config = loadOrCreateBridgeConfig(options.configPath, options.rotateToken);
   const { lanIp, tailscaleIp } = detectNetworkAddresses();
   const baseUrl = (
     options.publicUrl ||
-    process.env.KALLIE_BRIDGE_URL ||
+    bridgeRuntimeConfig.defaultPublicUrl ||
     `http://${lanIp}:${port}`
   ).replace(/\/$/, '');
 
@@ -237,8 +238,8 @@ export async function createBridgeServer(options: BridgeServerOptions = {}) {
     if (req.method === 'GET' && url.pathname === '/health') {
       sendJson(res, 200, {
         ok: true,
-        service: 'kallie-desktop-bridge',
-        version: '0.2.0',
+        service: bridgeRuntimeConfig.serviceName,
+        version: bridgeRuntimeConfig.version,
         deviceName: config.deviceName,
       });
       return;

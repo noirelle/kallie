@@ -1,3 +1,5 @@
+> **Monorepo Conventions:** Follow [`../../docs/CONVENTIONS.md`](../../docs/CONVENTIONS.md) for all architecture, file naming, function naming, and SQLite boundary rules.
+
 This is an Expo/React Native mobile application. Prioritize mobile-first patterns, performance, and cross-platform compatibility.
 
 ## Expo has changed — do not trust your training data

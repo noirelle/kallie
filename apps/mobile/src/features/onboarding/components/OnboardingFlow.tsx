@@ -4,7 +4,7 @@ import { SafeAreaView } from 'react-native-safe-area-context';
 import { AgentAudioVisualizerAura } from '../../../components/AgentAudioVisualizerAura';
 import { QrIcon, SparkIcon } from '../../../components/MonoIcons';
 import { FadeSlideView, MonoPressable } from '../../../components/MonoUi';
-import { MONO, RADIUS, TYPE } from '../../../theme/monoTheme';
+import { MONO, RADIUS, TYPE } from '../../../theme/mono';
 
 export type OnboardingIntent =
   | 'openrouter_oauth'

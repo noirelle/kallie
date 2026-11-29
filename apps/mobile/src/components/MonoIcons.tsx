@@ -179,6 +179,26 @@ export function SearchIcon({ color = '#9898A0', size = 17 }: MonoIconProps) {
   );
 }
 
+export function PhoneHistoryIcon({ color = '#FFFFFF', size = 18 }: MonoIconProps) {
+  return (
+    <View style={[styles.box, scaleStyle(size)]}>
+      <View style={[styles.clockRing, { borderColor: color }]} />
+      <View style={[styles.clockHandV, { backgroundColor: color }]} />
+      <View style={[styles.clockHandH, { backgroundColor: color }]} />
+    </View>
+  );
+}
+
+export function PhoneCallIcon({ color = '#FFFFFF', size = 16 }: MonoIconProps) {
+  return (
+    <View style={[styles.box, scaleStyle(size)]}>
+      <View style={[styles.handsetCurve, { borderColor: color }]} />
+      <View style={[styles.handsetTop, { backgroundColor: color }]} />
+      <View style={[styles.handsetBot, { backgroundColor: color }]} />
+    </View>
+  );
+}
+
 const styles = StyleSheet.create({
   box: {
     width: 20,
@@ -487,5 +507,52 @@ const styles = StyleSheet.create({
     height: 6.2,
     borderRadius: 1,
     transform: [{ rotate: '-45deg' }],
+  },
+  clockRing: {
+    width: 14.5,
+    height: 14.5,
+    borderRadius: 7.25,
+    borderWidth: 1.65,
+  },
+  clockHandV: {
+    position: 'absolute',
+    top: 5.5,
+    width: 1.65,
+    height: 4.8,
+    borderRadius: 1,
+  },
+  clockHandH: {
+    position: 'absolute',
+    top: 9.2,
+    left: 9.6,
+    width: 3.6,
+    height: 1.65,
+    borderRadius: 1,
+  },
+  handsetCurve: {
+    width: 11,
+    height: 11,
+    borderLeftWidth: 2,
+    borderBottomWidth: 2,
+    borderBottomLeftRadius: 6,
+    transform: [{ rotate: '-10deg' }],
+  },
+  handsetTop: {
+    position: 'absolute',
+    top: 3.2,
+    left: 4.5,
+    width: 4.2,
+    height: 4.2,
+    borderRadius: 1.4,
+    transform: [{ rotate: '-10deg' }],
+  },
+  handsetBot: {
+    position: 'absolute',
+    bottom: 3.2,
+    right: 4.2,
+    width: 4.2,
+    height: 4.2,
+    borderRadius: 1.4,
+    transform: [{ rotate: '-10deg' }],
   },
 });

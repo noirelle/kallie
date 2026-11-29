@@ -1,12 +1,31 @@
 export type RecurrenceType = 'none' | 'daily' | 'weekly';
 export type ScheduleStatus = 'active' | 'paused' | 'completed';
+
+export type CallOutcomeStatus =
+  | 'answered'
+  | 'missed'
+  | 'declined'
+  | 'failed'
+  | 'cancelled';
+
 export type CallSessionStatus =
   | 'ringing'
+  | 'connecting'
   | 'accepted'
   | 'in_progress'
   | 'completed'
-  | 'missed'
-  | 'declined';
+  | CallOutcomeStatus;
+
+export type CallDirection = 'incoming' | 'outgoing';
+
+export type CallOutcomeSource =
+  | 'native_timeout'
+  | 'native_action'
+  | 'js_modal'
+  | 'js_timeout_fallback'
+  | 'voice_session'
+  | 'schedule_cancelled'
+  | 'delivery_preflight';
 
 export type AiProviderType = 'anthropic' | 'openai' | 'gemini' | 'openai_compatible';
 
@@ -40,6 +59,10 @@ export interface VoiceSettings {
   useByokForVoice: boolean;
   customTokenServerUrl: string | null;
   preferredAudioOutput: 'speaker' | 'earpiece';
+  listeningSpeed?: 'snappy' | 'balanced' | 'patient';
+  languageMode?: 'auto' | 'en-PH' | 'en-US' | 'fil-PH';
+  wakeWordEnabled?: boolean;
+  wakeWordScreenOffEnabled?: boolean;
 }
 
 export interface ConversationRecord {
@@ -106,18 +129,18 @@ export interface AutomationRunRecord {
 
 export interface CallSchedule {
   id: string;
-  user_id: string;
+  userId: string;
   title: string;
-  ai_prompt: string;
-  scheduled_at: string;
+  aiPrompt: string;
+  scheduledAt: string;
   timezone: string;
   recurrence: RecurrenceType;
-  next_run_at: string | null;
+  nextRunAt: string | null;
   status: ScheduleStatus;
-  reminder_offset_minutes?: number;
-  reminder_sent_at?: string | null;
-  created_at: string;
-  updated_at: string;
+  reminderOffsetMinutes?: number;
+  reminderSentAt?: string | null;
+  createdAt: string;
+  updatedAt: string;
 }
 
 export interface TranscriptEntry {
@@ -128,17 +151,25 @@ export interface TranscriptEntry {
 
 export interface CallSession {
   id: string;
-  schedule_id: string | null;
-  user_id?: string;
-  device_id?: string;
-  room_name: string;
+  scheduleId: string | null;
+  userId?: string;
+  deviceId?: string;
+  roomName: string;
   title: string;
-  ai_prompt: string;
+  aiPrompt: string;
   status: CallSessionStatus;
-  started_at: string | null;
-  ended_at: string | null;
+  direction?: CallDirection;
+  rangAt?: string | null;
+  answeredAt?: string | null;
+  durationMs?: number | null;
+  failureReason?: string | null;
+  outcomeSource?: CallOutcomeSource | null;
+  seenAt?: string | null;
+  triggerKey?: string | null;
+  startedAt: string | null;
+  endedAt: string | null;
   transcript: TranscriptEntry[];
   summary: string | null;
-  created_at: string;
-  updated_at: string;
+  createdAt: string;
+  updatedAt: string;
 }

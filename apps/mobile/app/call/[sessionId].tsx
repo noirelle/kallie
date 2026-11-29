@@ -7,17 +7,25 @@ import { useActiveCallActions } from '../../src/features/calling/context/ActiveC
  * Deep-link passthrough that launches a local voice session on the unified Home Aura canvas.
  */
 export default function ActiveCallScreen() {
-  const { title } = useLocalSearchParams<{ sessionId?: string; title?: string }>();
+  const { sessionId, scheduleId, title, aiPrompt } = useLocalSearchParams<{
+    sessionId?: string;
+    scheduleId?: string;
+    title?: string;
+    aiPrompt?: string;
+  }>();
   const router = useRouter();
   const { startImmediateCall } = useActiveCallActions();
 
   useEffect(() => {
     void startImmediateCall({
+      sessionId: typeof sessionId === 'string' && sessionId.trim() ? sessionId.trim() : undefined,
+      scheduleId: typeof scheduleId === 'string' && scheduleId.trim() ? scheduleId.trim() : null,
       title: typeof title === 'string' ? title : 'Kallie Reminder',
+      aiPrompt: typeof aiPrompt === 'string' && aiPrompt.trim() ? aiPrompt.trim() : undefined,
       isScheduledCallback: true,
     });
     router.replace('/');
-  }, [router, startImmediateCall, title]);
+  }, [aiPrompt, router, scheduleId, sessionId, startImmediateCall, title]);
 
   return <View style={styles.blank} />;
 }

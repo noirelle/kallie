@@ -1,12 +1,11 @@
 import { useEffect, useState } from 'react';
-import { phoneControlBridge } from '../../phoneControl/lib/phoneControlBridge';
-
-type AudioLevelListener = (level: number) => void;
+import { createStoreListeners } from '../../../lib/createStoreListeners';
+import { phoneControlBridge } from '../../phoneControl/lib/nativeBridge';
 
 let currentLevel = 0;
 let notchAudioSyncEnabled = false;
 let lastNotchPushMs = 0;
-const listeners = new Set<AudioLevelListener>();
+const storeListeners = createStoreListeners<[number]>();
 
 export function setNotchAudioSyncActive(active: boolean): void {
   notchAudioSyncEnabled = active;
@@ -24,24 +23,12 @@ export function publishAudioLevel(level: number): void {
     }
   }
 
-  listeners.forEach((cb) => {
-    try {
-      cb(clamped);
-    } catch {
-      // Ignore subscriber error
-    }
-  });
+  storeListeners.notify(clamped);
 }
 
 export function resetAudioLevel(): void {
   currentLevel = 0;
-  listeners.forEach((cb) => {
-    try {
-      cb(0);
-    } catch {
-      // Ignore subscriber error
-    }
-  });
+  storeListeners.notify(0);
 }
 
 export function useAudioLevel(enabled = true): number {
@@ -53,10 +40,7 @@ export function useAudioLevel(enabled = true): number {
       return;
     }
     setLevel(currentLevel);
-    listeners.add(setLevel);
-    return () => {
-      listeners.delete(setLevel);
-    };
+    return storeListeners.subscribe(setLevel);
   }, [enabled]);
 
   return enabled ? level : 0;

@@ -1,7 +1,8 @@
+import '../src/features/phoneControl/lib/headlessKeepAliveTask';
 import { useFonts } from 'expo-font';
 import { Stack, useRootNavigationState, useRouter, useSegments } from 'expo-router';
 import { StatusBar } from 'expo-status-bar';
-import React, { Component, ReactNode, useCallback, useEffect } from 'react';
+import React, { Component, ReactNode, useCallback, useEffect, useState } from 'react';
 import {
   ActivityIndicator,
   AppState,
@@ -12,6 +13,7 @@ import {
   View,
 } from 'react-native';
 import { SafeAreaProvider } from 'react-native-safe-area-context';
+import { DbRecoveryView } from '../src/components/DbRecoveryView';
 import { IncomingCallModal } from '../src/features/calling/components/IncomingCallModal';
 import {
   ActiveCallProvider,
@@ -23,15 +25,24 @@ import {
   OnboardingFlow,
   OnboardingIntent,
 } from '../src/features/onboarding/components/OnboardingFlow';
-import { startOpenRouterOAuth } from '../src/features/ai/lib/openRouterAuth';
+import { startOpenRouterOAuth } from '../src/features/ai/lib/openRouterClient';
 import { useOnboardingPermissions } from '../src/features/onboarding/hooks/useOnboardingPermissions';
 import { permissionManager } from '../src/features/permissions/lib/permissionManager';
-import { syncLocalAlarms } from '../src/features/schedules/lib/schedulesRepository';
+import { reconcileNativeCallEvents } from '../src/features/calling/lib/historyRepo';
+import { syncAlarms } from '../src/features/schedules/lib/reminderRepo';
+import { CallDirection } from '../src/types/database';
 import { AppUpdateBanner } from '../src/features/updates/components/AppUpdateBanner';
 import { useAutoUpdate } from '../src/features/updates/hooks/useAutoUpdate';
+import {
+  type DbStatus,
+  getDbStatus,
+  resetCorruptedDb,
+  retryDbInit,
+  subscribeDbStatus,
+} from '../src/lib/db';
 import { scheduleAfterPaint } from '../src/lib/scheduleAfterPaint';
-import { hydrateLocalInstallationId } from '../src/lib/storage/localIdentity';
-import { MONO, TYPE } from '../src/theme/monoTheme';
+import { loadInstallationId } from '../src/lib/storage/localIdentity';
+import { MONO, TYPE } from '../src/theme/mono';
 
 const FONT_ASSETS = {
   Geist_400Regular: require('@expo-google-fonts/geist/400Regular/Geist_400Regular.ttf'),
@@ -88,15 +99,38 @@ function RootLayoutContent() {
     }
   }, [isNavReady, router, segments]);
 
+  const openCallHistory = useCallback(() => {
+    if (!isNavReady) return;
+    router.push({ pathname: '/settings', params: { tab: 'history' } });
+  }, [isNavReady, router]);
+
   const handleStartScheduledCallback = useCallback(
-    async (payload: { title: string; aiPrompt: string; openUi: boolean }) => {
+    async (payload: {
+      sessionId?: string;
+      scheduleId?: string | null;
+      title: string;
+      aiPrompt: string;
+      direction?: CallDirection;
+      isMissedCallback?: boolean;
+      isWakeWord?: boolean;
+      wakePhrase?: string;
+      forceShowOrb?: boolean;
+      openUi: boolean;
+    }) => {
       if (payload.openUi) {
         openAuraHome();
       }
       return activeCall.startImmediateCall({
+        sessionId: payload.sessionId,
+        scheduleId: payload.scheduleId,
         title: payload.title,
         aiPrompt: payload.aiPrompt,
-        isScheduledCallback: true,
+        direction: payload.direction,
+        isScheduledCallback: !payload.isMissedCallback && !payload.isWakeWord,
+        isMissedCallback: payload.isMissedCallback,
+        isWakeWord: payload.isWakeWord,
+        wakePhrase: payload.wakePhrase,
+        forceShowOrb: payload.forceShowOrb,
       });
     },
     [activeCall, openAuraHome],
@@ -111,6 +145,7 @@ function RootLayoutContent() {
     activeSessionId: activeCall.activeSessionId,
     onStartScheduledCallback: handleStartScheduledCallback,
     onOpenActiveCall: openAuraHome,
+    onOpenCallHistory: openCallHistory,
     onHangUpSession: activeCall.endActiveCall,
   });
 
@@ -122,15 +157,17 @@ function RootLayoutContent() {
 
     const cancelInit = scheduleAfterPaint(() => {
       nativeIncomingCall.ensureChannels();
-      void hydrateLocalInstallationId();
-      syncLocalAlarms();
+      void loadInstallationId();
+      syncAlarms();
+      void reconcileNativeCallEvents();
       void permissionManager.refreshAll();
     });
 
     const sub = AppState.addEventListener('change', (state) => {
       if (state === 'active') {
         enforceHiddenStatusBar();
-        syncLocalAlarms();
+        syncAlarms();
+        void reconcileNativeCallEvents();
         void permissionManager.refreshAll();
       }
     });
@@ -204,6 +241,34 @@ function RootLayoutContent() {
 }
 
 export default function RootLayout() {
+  const [dbStatus, setDbStatus] = useState<DbStatus>(() => getDbStatus());
+
+  useEffect(() => {
+    return subscribeDbStatus(setDbStatus);
+  }, []);
+
+  const handleRetryDb = useCallback(() => {
+    setDbStatus(retryDbInit());
+  }, []);
+
+  const handleResetDb = useCallback(() => {
+    setDbStatus(resetCorruptedDb());
+  }, []);
+
+  if (dbStatus.state === 'migration_failed') {
+    return (
+      <SafeAreaProvider>
+        <DbRecoveryView
+          fromVersion={dbStatus.fromVersion}
+          failedVersion={dbStatus.failedVersion}
+          errorMessage={dbStatus.error}
+          onRetry={handleRetryDb}
+          onResetDatabase={handleResetDb}
+        />
+      </SafeAreaProvider>
+    );
+  }
+
   return (
     <SafeAreaProvider>
       <AppErrorBoundary>
