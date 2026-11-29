@@ -227,11 +227,32 @@ async function cmdTestNative(flags) {
   process.exit(code);
 }
 
+async function waitForMetroAndLaunch(env, signal) {
+  const deadline = Date.now() + 30_000;
+  while (!signal.aborted && Date.now() < deadline) {
+    try {
+      const res = await fetch('http://127.0.0.1:8081/status');
+      if (res.ok) {
+        probe('adb', ['reverse', 'tcp:8081', 'tcp:8081'], { env });
+        probe('adb', ['shell', 'monkey', '-p', ANDROID_PACKAGE, '-c', 'android.intent.category.LAUNCHER', '1'], {
+          env,
+        });
+        return;
+      }
+    } catch {
+      // Metro not listening yet
+    }
+    await new Promise((resolve) => setTimeout(resolve, 400));
+  }
+}
+
 async function cmdDev() {
   const env = buildEnv();
   probe('adb', ['reverse', 'tcp:8081', 'tcp:8081'], { env });
-  probe('adb', ['shell', 'monkey', '-p', ANDROID_PACKAGE, '-c', 'android.intent.category.LAUNCHER', '1'], { env });
+  const abortController = new AbortController();
+  void waitForMetroAndLaunch(env, abortController.signal);
   const code = await runCommand('npx', ['expo', 'start', '--localhost'], { cwd: MOBILE_DIR, env });
+  abortController.abort();
   process.exit(code);
 }
 
