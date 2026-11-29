@@ -39,3 +39,6 @@ yarn-error.*
 # generated native folders
 /ios
 /android
+
+# downloaded sherpa-onnx wake-word build cache (auto-fetched during expo prebuild)
+plugins/android/wakeWord/.cache/

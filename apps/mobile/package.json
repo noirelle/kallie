@@ -28,15 +28,19 @@
   },
   "scripts": {
     "start": "expo start",
-    "android": "node scripts/androidDev.mjs build",
+    "android": "node scripts/androidDev.mjs apk-fast",
     "android:doctor": "node scripts/androidDev.mjs doctor",
+    "android:sync-native": "node scripts/androidDev.mjs sync-native",
+    "android:apk-fast": "node scripts/androidDev.mjs apk-fast",
     "android:build": "node scripts/androidDev.mjs build",
     "android:install-debug": "node scripts/androidDev.mjs install-debug",
     "android:dev": "node scripts/androidDev.mjs dev",
     "android:logs": "node scripts/androidDev.mjs logs",
     "android:mirror": "node scripts/androidDev.mjs mirror",
     "android:release-local": "node scripts/androidDev.mjs release-local",
+    "android:test-native": "node scripts/androidDev.mjs test-native",
     "ios": "expo run:ios",
+    "test": "node --test src/__tests__/*.test.ts",
     "typecheck": "tsc --noEmit"
   },
   "private": true

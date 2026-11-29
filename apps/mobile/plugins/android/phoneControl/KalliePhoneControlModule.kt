@@ -1,18 +1,17 @@
 package com.kallie.app
 
 import android.content.ActivityNotFoundException
-import android.content.BroadcastReceiver
 import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
-import android.content.pm.PackageManager
 import android.media.AudioManager
 import android.net.Uri
 import android.os.BatteryManager
 import android.os.Build
+import android.os.Handler
+import android.os.Looper
 import android.provider.Settings
-import androidx.core.content.ContextCompat
 import com.facebook.react.bridge.Arguments
 import com.facebook.react.bridge.Promise
 import com.facebook.react.bridge.ReactApplicationContext
@@ -22,22 +21,15 @@ import com.facebook.react.modules.core.DeviceEventManagerModule
 import java.lang.ref.WeakReference
 import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicBoolean
-import kotlin.math.abs
-import kotlin.math.min
 
+/**
+ * Thin React Native bridge facade for Android Phone Control.
+ * Delegates app indexing/scoring to KallieAppIndex, UI tree inspection to KallieUiTreeInspector,
+ * and UI action execution to KallieActionExecutor.
+ */
 class KalliePhoneControlModule(
   private val reactContext: ReactApplicationContext
 ) : ReactContextBaseJavaModule(reactContext) {
-
-  private data class AppEntry(
-    val label: String,
-    val packageName: String,
-    val lowerLabel: String,
-    val normalizedLabel: String,
-    val tokens: List<String>,
-    val acronym: String,
-    val pkgSegments: List<String>
-  )
 
   companion object {
     @Volatile
@@ -47,43 +39,6 @@ class KalliePhoneControlModule(
     private var activeModuleRef: WeakReference<KalliePhoneControlModule>? = null
 
     private val SCHEME_REGEX = Regex("^[a-zA-Z][a-zA-Z0-9+.-]*:")
-    private val CAMEL_SPLIT_REGEX = Regex("(?<=[a-z])(?=[A-Z])|(?<=[A-Z])(?=[A-Z][a-z])")
-    private val NON_ALNUM_REGEX = Regex("[^a-z0-9]+")
-    private val IGNORE_PKG_SEGMENTS = setOf("com", "org", "net", "io", "app", "android", "mobile", "google", "oplus", "coloros")
-
-    private fun tokenizeLabel(raw: String): List<String> {
-      val splitCamel = CAMEL_SPLIT_REGEX.replace(raw, " ")
-      return NON_ALNUM_REGEX.split(splitCamel.lowercase()).filter { it.isNotEmpty() }
-    }
-
-    private fun normalizeAlnum(raw: String): String {
-      return NON_ALNUM_REGEX.replace(raw.lowercase(), "")
-    }
-
-    private fun levenshtein(a: String, b: String, maxDist: Int): Int {
-      if (a == b) return 0
-      if (abs(a.length - b.length) > maxDist) return maxDist + 1
-      val m = a.length
-      val n = b.length
-      var prev = IntArray(n + 1) { it }
-      var curr = IntArray(n + 1)
-      for (i in 1..m) {
-        curr[0] = i
-        var rowMin = i
-        val ca = a[i - 1]
-        for (j in 1..n) {
-          val cost = if (ca == b[j - 1]) 0 else 1
-          val v = min(min(curr[j - 1] + 1, prev[j] + 1), prev[j - 1] + cost)
-          curr[j] = v
-          if (v < rowMin) rowMin = v
-        }
-        if (rowMin > maxDist) return maxDist + 1
-        val tmp = prev
-        prev = curr
-        curr = tmp
-      }
-      return prev[n]
-    }
 
     private fun getActiveContext(): ReactApplicationContext? {
       val ctx = activeContextRef?.get() ?: return null
@@ -125,56 +80,88 @@ class KalliePhoneControlModule(
           .emit("KallieAccessibilityStatus", map)
       } catch (_: Throwable) {}
     }
+
+    fun emitAutomationTimeout() {
+      val ctx = getActiveContext() ?: return
+      try {
+        ctx.getJSModule(DeviceEventManagerModule.RCTDeviceEventEmitter::class.java)
+          .emit("KallieAutomationTimeout", Arguments.createMap())
+      } catch (_: Throwable) {}
+    }
+
+    private val wakeOrbLock = Any()
+    @Volatile
+    private var wakeFallbackNotchController: KallieNotchOverlayController? = null
+
+    fun showWakeOrbImmediate(context: Context, statusText: String = "Waking…") {
+      val a11yNotch = KallieAccessibilityService.instance?.notchController
+      if (a11yNotch != null) {
+        a11yNotch.showOrUpdate("connecting", statusText, 0.42f, autoAttach = true)
+        return
+      }
+      val activeMod = activeModuleRef?.get()
+      if (activeMod != null) {
+        activeMod.getActiveNotchController()?.showOrUpdate("connecting", statusText, 0.42f, autoAttach = true)
+        return
+      }
+      val appCtx = context.applicationContext
+      if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M && !Settings.canDrawOverlays(appCtx)) {
+        return
+      }
+      synchronized(wakeOrbLock) {
+        if (wakeFallbackNotchController == null) {
+          wakeFallbackNotchController = KallieNotchOverlayController(
+            context = appCtx,
+            isAccessibilityContext = false,
+            onReturnToApp = {
+              val launch = appCtx.packageManager.getLaunchIntentForPackage(appCtx.packageName)?.apply {
+                addFlags(
+                  Intent.FLAG_ACTIVITY_NEW_TASK or
+                    Intent.FLAG_ACTIVITY_SINGLE_TOP or
+                    Intent.FLAG_ACTIVITY_REORDER_TO_FRONT
+                )
+              }
+              if (launch != null) {
+                try { appCtx.startActivity(launch) } catch (_: Throwable) {}
+              }
+            },
+            onStopPressed = {
+              hideWakeOrbIfNoCall()
+              emitNotchStop()
+            },
+            onConfirmResult = { reqId, approved -> emitNotchConfirm(reqId, approved) }
+          )
+        }
+        wakeFallbackNotchController?.showOrUpdate("connecting", statusText, 0.42f, autoAttach = true)
+      }
+    }
+
+    fun clearStandaloneWakeOrb() {
+      synchronized(wakeOrbLock) {
+        wakeFallbackNotchController?.hide()
+        wakeFallbackNotchController = null
+      }
+    }
+
+    fun hideWakeOrbIfNoCall() {
+      if (KallieCallForegroundService.isForegroundRunning) return
+      clearStandaloneWakeOrb()
+      activeModuleRef?.get()?.clearFallbackNotchController()
+      KallieAccessibilityService.instance?.notchController?.hide()
+    }
   }
 
+  private val mainHandler = Handler(Looper.getMainLooper())
   private val bgExecutor = Executors.newSingleThreadExecutor()
+  private val appIndex = KallieAppIndex(reactContext, bgExecutor)
   private val notchLock = Any()
   private var fallbackNotchController: KallieNotchOverlayController? = null
-  private var packageChangeReceiver: BroadcastReceiver? = null
-
-  @Volatile private var cachedLauncherApps: List<AppEntry> = emptyList()
-  @Volatile private var cachedLauncherAppsAtMs: Long = 0L
 
   init {
     activeContextRef = WeakReference(reactContext)
     activeModuleRef = WeakReference(this)
-    registerPackageChangeReceiver()
-    // Pre-warm dynamic app index asynchronously so the very first voice open_app is instant (0ms)
-    bgExecutor.execute {
-      try {
-        getLauncherAppsCached(forceRefresh = true)
-      } catch (_: Throwable) {}
-    }
-  }
-
-  private fun registerPackageChangeReceiver() {
-    val receiver = object : BroadcastReceiver() {
-      override fun onReceive(context: Context?, intent: Intent?) {
-        cachedLauncherAppsAtMs = 0L
-        bgExecutor.execute {
-          try {
-            getLauncherAppsCached(forceRefresh = true)
-          } catch (_: Throwable) {}
-        }
-      }
-    }
-    val filter = IntentFilter().apply {
-      addAction(Intent.ACTION_PACKAGE_ADDED)
-      addAction(Intent.ACTION_PACKAGE_REMOVED)
-      addAction(Intent.ACTION_PACKAGE_REPLACED)
-      addDataScheme("package")
-    }
-    try {
-      ContextCompat.registerReceiver(
-        reactContext,
-        receiver,
-        filter,
-        ContextCompat.RECEIVER_EXPORTED
-      )
-      packageChangeReceiver = receiver
-    } catch (_: Throwable) {
-      packageChangeReceiver = null
-    }
+    KallieHeadlessKeepAlive.bindReactContext(reactContext)
+    appIndex.start()
   }
 
   override fun getName(): String = "KalliePhoneControl"
@@ -204,7 +191,75 @@ class KalliePhoneControlModule(
     block(svc)
   }
 
+  private fun scheduleNativeTimeout(
+    settled: AtomicBoolean,
+    timeoutMs: Long,
+    onTimeout: () -> Unit
+  ): Runnable {
+    val task = Runnable {
+      if (settled.compareAndSet(false, true)) {
+        onTimeout()
+      }
+    }
+    mainHandler.postDelayed(task, timeoutMs)
+    return task
+  }
+
+  private fun resolveWithOptionalSettle(
+    delayMs: Long,
+    resolveBlock: () -> Unit
+  ) {
+    if (delayMs > 0L) {
+      mainHandler.postDelayed(resolveBlock, delayMs)
+    } else {
+      resolveBlock()
+    }
+  }
+
+  private fun outcomeToMap(outcome: KallieActionExecutor.ActionOutcome): com.facebook.react.bridge.WritableMap {
+    return Arguments.createMap().apply {
+      putBoolean("ok", outcome.ok)
+      if (outcome.ok) putString("message", outcome.message) else putString("error", outcome.message)
+      outcome.uiChanged?.let { putBoolean("uiChanged", it) }
+      outcome.reachedEnd?.let { putBoolean("reachedEnd", it) }
+      outcome.snapshotId?.let { putDouble("snapshotId", it.toDouble()) }
+    }
+  }
+
+  @ReactMethod
+  fun beginBackgroundAutomation(label: String?, promise: Promise) {
+    try {
+      KallieHeadlessKeepAlive.acquire(KallieAutomationForegroundService.OWNER_KEY)
+      val startedFgs = if (!KallieCallForegroundService.isForegroundRunning) {
+        KallieAutomationForegroundService.start(reactContext, label)
+      } else {
+        true
+      }
+      promise.resolve(Arguments.createMap().apply {
+        putBoolean("ok", true)
+        putBoolean("shortServiceStarted", startedFgs && !KallieCallForegroundService.isForegroundRunning)
+      })
+    } catch (err: Throwable) {
+      promise.resolve(Arguments.createMap().apply {
+        putBoolean("ok", false)
+        putString("error", err.message ?: "Unable to start background automation service.")
+      })
+    }
+  }
+
+  @ReactMethod
+  fun endBackgroundAutomation(promise: Promise) {
+    try {
+      KallieAutomationForegroundService.stop(reactContext)
+      KallieHeadlessKeepAlive.release(KallieAutomationForegroundService.OWNER_KEY)
+      promise.resolve(true)
+    } catch (_: Throwable) {
+      promise.resolve(false)
+    }
+  }
+
   private fun clearFallbackNotchController() {
+    clearStandaloneWakeOrb()
     synchronized(notchLock) {
       fallbackNotchController?.hide()
       fallbackNotchController = null
@@ -248,6 +303,7 @@ class KalliePhoneControlModule(
   }
 
   private fun getActiveNotchController(): KallieNotchOverlayController? {
+    clearStandaloneWakeOrb()
     val a11yNotch = KallieAccessibilityService.instance?.notchController
     if (a11yNotch != null) {
       clearFallbackNotchController()
@@ -299,52 +355,6 @@ class KalliePhoneControlModule(
     return startActivityReliable(intent)
   }
 
-  private fun getLauncherAppsCached(forceRefresh: Boolean = false): List<AppEntry> {
-    val now = System.currentTimeMillis()
-    val existing = cachedLauncherApps
-    if (!forceRefresh && existing.isNotEmpty() && now - cachedLauncherAppsAtMs < 300_000L) {
-      return existing
-    }
-    val pm = reactContext.packageManager
-    val mainIntent = Intent(Intent.ACTION_MAIN, null).apply {
-      addCategory(Intent.CATEGORY_LAUNCHER)
-    }
-    val resolved = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-      pm.queryIntentActivities(mainIntent, PackageManager.ResolveInfoFlags.of(0L))
-    } else {
-      @Suppress("DEPRECATION")
-      pm.queryIntentActivities(mainIntent, 0)
-    }
-
-    val seen = HashSet<String>()
-    val apps = ArrayList<AppEntry>(resolved.size)
-    for (info in resolved) {
-      val pkg = info.activityInfo?.packageName ?: continue
-      if (!seen.add(pkg)) continue
-      val label = info.loadLabel(pm)?.toString()?.trim().orEmpty().ifBlank { pkg }
-      val tokens = tokenizeLabel(label)
-      val acronym = tokens.mapNotNull { it.firstOrNull() }.joinToString("")
-      val pkgSegments = pkg.lowercase()
-        .split('.', '_')
-        .filter { it.length >= 2 && it !in IGNORE_PKG_SEGMENTS }
-      apps.add(
-        AppEntry(
-          label = label,
-          packageName = pkg,
-          lowerLabel = label.lowercase(),
-          normalizedLabel = normalizeAlnum(label),
-          tokens = tokens,
-          acronym = acronym,
-          pkgSegments = pkgSegments
-        )
-      )
-    }
-    apps.sortBy { it.lowerLabel }
-    cachedLauncherApps = apps
-    cachedLauncherAppsAtMs = now
-    return apps
-  }
-
   @ReactMethod
   fun getCapabilities(promise: Promise) {
     val a11yConnected = KallieAccessibilityService.isConnected()
@@ -384,19 +394,47 @@ class KalliePhoneControlModule(
   }
 
   @ReactMethod
+  fun openAppDetailsSettings(promise: Promise) {
+    val intent = Intent(
+      Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+      Uri.parse("package:" + reactContext.packageName)
+    )
+    promise.resolve(startActivityReliable(intent))
+  }
+
+  @ReactMethod
+  fun getInstallSource(promise: Promise) {
+    try {
+      val pm = reactContext.packageManager
+      val installer = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+        pm.getInstallSourceInfo(reactContext.packageName).installingPackageName ?: ""
+      } else {
+        @Suppress("DEPRECATION")
+        pm.getInstallerPackageName(reactContext.packageName) ?: ""
+      }
+      val isPlayStore = installer == "com.android.vending"
+      promise.resolve(Arguments.createMap().apply {
+        putString("installerPackage", installer)
+        putBoolean("isSideloaded", !isPlayStore)
+      })
+    } catch (_: Throwable) {
+      promise.resolve(Arguments.createMap().apply {
+        putString("installerPackage", "")
+        putBoolean("isSideloaded", true)
+      })
+    }
+  }
+
+  @ReactMethod
   fun listInstalledApps(query: String?, promise: Promise) {
     bgExecutor.execute {
       try {
-        val apps = getLauncherAppsCached()
+        val apps = appIndex.getLauncherAppsCached()
         val q = query?.trim() ?: ""
         val filtered = if (q.isEmpty()) {
           apps
         } else {
-          apps
-            .map { Pair(it, scoreAppMatch(it, q)) }
-            .filter { it.second > 0 }
-            .sortedByDescending { it.second }
-            .map { it.first }
+          KallieAppIndex.rankApps(apps, q).map { it.first }
         }
         val arr = Arguments.createArray()
         for (entry in filtered.take(100)) {
@@ -422,9 +460,17 @@ class KalliePhoneControlModule(
     val a11y = KallieAccessibilityService.instance
     if (a11y != null) {
       val settled = AtomicBoolean(false)
-      // Pre-registers foreground listener BEFORE launching intent (zero race window)
-      a11y.launchAndWaitForForegroundPackage(intent, pkg, 3000L) { launched, verified, actualPkg ->
+      val timeoutTask = scheduleNativeTimeout(settled, 5800L) {
+        promise.resolve(Arguments.createMap().apply {
+          putBoolean("ok", false)
+          putString("packageName", pkg)
+          putString("label", label)
+          putString("error", "Timed out waiting for $label to open.")
+        })
+      }
+      a11y.launchAndWaitForForegroundPackage(intent, pkg, 3200L) { launched, verified, actualPkg ->
         if (!settled.compareAndSet(false, true)) return@launchAndWaitForForegroundPackage
+        mainHandler.removeCallbacks(timeoutTask)
         if (!launched) {
           promise.resolve(Arguments.createMap().apply {
             putBoolean("ok", false)
@@ -432,7 +478,6 @@ class KalliePhoneControlModule(
           })
           return@launchAndWaitForForegroundPackage
         }
-        // If we are still stuck inside Kallie after timeout, report failure honestly
         if (!verified && actualPkg == reactContext.packageName && pkg != reactContext.packageName) {
           promise.resolve(Arguments.createMap().apply {
             putBoolean("ok", false)
@@ -470,97 +515,6 @@ class KalliePhoneControlModule(
     })
   }
 
-  /**
-   * 100% Dynamic (Zero-Hardcoded) App Matcher:
-   * Scores any installed Android app against natural spoken queries using:
-   * exact label, normalized label, auto-generated camelCase/word acronyms (e.g. YT, WA, MLBB),
-   * token coverage, substring, Levenshtein typo tolerance (for voice STT), and package segments.
-   */
-  private fun scoreAppMatch(entry: AppEntry, rawQuery: String): Int {
-    val cleaned = rawQuery.trim().lowercase()
-      .removePrefix("open ")
-      .removePrefix("launch ")
-      .removePrefix("start ")
-      .removeSuffix(" app")
-      .trim()
-      .ifBlank { rawQuery.trim().lowercase() }
-
-    val qNorm = normalizeAlnum(cleaned)
-    if (qNorm.isEmpty()) return 0
-    val qTokens = tokenizeLabel(cleaned)
-
-    // Tier 1: Exact label or normalized match
-    if (entry.lowerLabel == cleaned || entry.normalizedLabel == qNorm) {
-      return 1000
-    }
-
-    // Tier 2: Label prefix match (prefer shorter exact-head apps like "YouTube" over "YouTube Music")
-    if (entry.lowerLabel.startsWith(cleaned) || entry.normalizedLabel.startsWith(qNorm)) {
-      val lengthPenalty = (entry.normalizedLabel.length - qNorm.length).coerceIn(0, 60)
-      return 880 - lengthPenalty
-    }
-
-    // Tier 3: Auto-generated acronym match from real app name (e.g. "yt" -> YouTube, "wa" -> WhatsApp, "ml" -> Mobile Legends)
-    if (entry.acronym.isNotEmpty() && qNorm.length in 2..6) {
-      if (entry.acronym == qNorm) {
-        return 820
-      }
-      if (entry.acronym.startsWith(qNorm) && entry.tokens.size >= qNorm.length) {
-        return 780 - (entry.acronym.length - qNorm.length) * 10
-      }
-    }
-
-    // Tier 4: All query tokens match app word tokens (exact or prefix)
-    if (qTokens.isNotEmpty() && entry.tokens.isNotEmpty()) {
-      val allMatched = qTokens.all { qt ->
-        entry.tokens.any { et -> et == qt || (qt.length >= 2 && et.startsWith(qt)) }
-      }
-      if (allMatched) {
-        val extraTokensPenalty = (entry.tokens.size - qTokens.size).coerceAtLeast(0) * 12
-        return 740 - extraTokensPenalty.coerceAtMost(60)
-      }
-    }
-
-    // Tier 5: Substring inside label (require >= 3 chars to avoid stray 1-2 letter collisions)
-    if (qNorm.length >= 3 && entry.normalizedLabel.contains(qNorm)) {
-      val lengthPenalty = (entry.normalizedLabel.length - qNorm.length).coerceIn(0, 60)
-      return 640 - lengthPenalty
-    }
-
-    // Tier 6: Typo-tolerant fuzzy match (handles voice STT misspellings like "mesenger", "shopi", "kapkat")
-    if (qNorm.length >= 4) {
-      val maxDist = if (qNorm.length >= 6) 2 else 1
-      val fullDist = levenshtein(qNorm, entry.normalizedLabel, maxDist)
-      if (fullDist <= maxDist) {
-        return 590 - fullDist * 35
-      }
-      for (token in entry.tokens) {
-        if (token.length >= 4) {
-          val tokDist = levenshtein(qNorm, token, maxDist)
-          if (tokDist <= maxDist) {
-            return 555 - tokDist * 35
-          }
-        }
-      }
-    }
-
-    // Tier 7: Package-name segment exact match (e.g. "spotify" in com.spotify.music)
-    if (qNorm.length >= 3 && entry.pkgSegments.any { it == qNorm }) {
-      return 480
-    }
-
-    return 0
-  }
-
-  private fun rankApps(candidates: List<AppEntry>, query: String): List<Pair<AppEntry, Int>> {
-    return candidates
-      .mapNotNull { entry ->
-        val score = scoreAppMatch(entry, query)
-        if (score > 0) Pair(entry, score) else null
-      }
-      .sortedByDescending { it.second }
-  }
-
   @ReactMethod
   fun openApp(appNameOrPackage: String, promise: Promise) {
     val raw = appNameOrPackage.trim()
@@ -575,8 +529,6 @@ class KalliePhoneControlModule(
     bgExecutor.execute {
       try {
         val pm = reactContext.packageManager
-
-        // 1. Direct package name match (0ms)
         val directIntent = pm.getLaunchIntentForPackage(raw)
         if (directIntent != null) {
           val label = try {
@@ -589,17 +541,15 @@ class KalliePhoneControlModule(
           return@execute
         }
 
-        // 2. Dynamic zero-hardcode scoring across ALL launchable apps installed on the device
-        var candidates = getLauncherAppsCached()
-        var ranked = rankApps(candidates, raw)
+        var candidates = appIndex.getLauncherAppsCached()
+        var ranked = KallieAppIndex.rankApps(candidates, raw)
         if (ranked.isEmpty()) {
-          candidates = getLauncherAppsCached(forceRefresh = true)
-          ranked = rankApps(candidates, raw)
+          candidates = appIndex.getLauncherAppsCached(forceRefresh = true)
+          ranked = KallieAppIndex.rankApps(candidates, raw)
         }
 
         val top = ranked.firstOrNull()
         if (top == null) {
-          // Return real installed app labels so the AI can immediately pick the right app or clarify
           val installedArr = Arguments.createArray()
           for (entry in candidates.take(60)) {
             installedArr.pushString(entry.label)
@@ -612,8 +562,6 @@ class KalliePhoneControlModule(
           return@execute
         }
 
-        // Ambiguity Guard: if multiple apps match closely and none is an exact match,
-        // never guess — return the matching apps so Kallie asks the user which one to open.
         if (ranked.size >= 2) {
           val topScore = top.second
           val secondScore = ranked[1].second
@@ -680,8 +628,15 @@ class KalliePhoneControlModule(
       val a11y = KallieAccessibilityService.instance
       if (a11y != null) {
         val settled = AtomicBoolean(false)
+        val timeoutTask = scheduleNativeTimeout(settled, 4500L) {
+          promise.resolve(Arguments.createMap().apply {
+            putBoolean("ok", false)
+            putString("error", "Timed out opening URL.")
+          })
+        }
         a11y.launchAndWaitForForegroundLeave(intent, reactContext.packageName, 1800L) { launched, leftApp, actualPkg ->
           if (!settled.compareAndSet(false, true)) return@launchAndWaitForForegroundLeave
+          mainHandler.removeCallbacks(timeoutTask)
           promise.resolve(Arguments.createMap().apply {
             putBoolean("ok", launched)
             putBoolean("verified", leftApp)
@@ -723,8 +678,12 @@ class KalliePhoneControlModule(
     }
     if (a11y != null && launch != null) {
       val settled = AtomicBoolean(false)
+      val timeoutTask = scheduleNativeTimeout(settled, 2500L) {
+        promise.resolve(false)
+      }
       a11y.launchAndWaitForForegroundPackage(launch, reactContext.packageName, 1200L) { launched, verified, _ ->
         if (settled.compareAndSet(false, true)) {
+          mainHandler.removeCallbacks(timeoutTask)
           promise.resolve(launched && verified)
         }
       }
@@ -786,6 +745,11 @@ class KalliePhoneControlModule(
 
   @ReactMethod
   fun getScreenUi(maxNodes: Int, promise: Promise) {
+    getScreenUiWithOptions(maxNodes, false, promise)
+  }
+
+  @ReactMethod
+  fun getScreenUiWithOptions(maxNodes: Int, compact: Boolean, promise: Promise) {
     val svc = KallieAccessibilityService.instance
     if (svc == null) {
       promise.resolve(
@@ -793,8 +757,15 @@ class KalliePhoneControlModule(
       )
       return
     }
-    svc.dumpScreenUiJsonAsync(maxNodes) { json ->
-      promise.resolve(json)
+    val settled = AtomicBoolean(false)
+    val timeoutTask = scheduleNativeTimeout(settled, 4200L) {
+      promise.resolve("""{"ok":false,"error":"Timed out reading screen UI."}""")
+    }
+    svc.dumpScreenUiJsonAsync(maxNodes, compact) { json ->
+      if (settled.compareAndSet(false, true)) {
+        mainHandler.removeCallbacks(timeoutTask)
+        promise.resolve(json)
+      }
     }
   }
 
@@ -805,22 +776,99 @@ class KalliePhoneControlModule(
       promise.resolve("")
       return
     }
-    svc.inspectNodeLabel(nodeIndex) { label ->
-      promise.resolve(label)
+    val settled = AtomicBoolean(false)
+    val timeoutTask = scheduleNativeTimeout(settled, 1800L) {
+      promise.resolve("")
+    }
+    svc.inspectNodeLabelAsync(nodeIndex, null) { label ->
+      if (settled.compareAndSet(false, true)) {
+        mainHandler.removeCallbacks(timeoutTask)
+        promise.resolve(label)
+      }
+    }
+  }
+
+  @ReactMethod
+  fun inspectNodeAt(x: Double, y: Double, promise: Promise) {
+    val svc = KallieAccessibilityService.instance
+    if (svc == null) {
+      promise.resolve("""{"ok":false,"found":false,"label":""}""")
+      return
+    }
+    val settled = AtomicBoolean(false)
+    val timeoutTask = scheduleNativeTimeout(settled, 2000L) {
+      promise.resolve("""{"ok":false,"found":false,"label":""}""")
+    }
+    svc.inspectNodeAtAsync(x.toInt(), y.toInt()) { json ->
+      if (settled.compareAndSet(false, true)) {
+        mainHandler.removeCallbacks(timeoutTask)
+        promise.resolve(json)
+      }
+    }
+  }
+
+  @ReactMethod
+  fun waitForUiSettle(quietMs: Int, maxWaitMs: Int, promise: Promise) {
+    val svc = KallieAccessibilityService.instance
+    if (svc == null) {
+      promise.resolve(false)
+      return
+    }
+    val settled = AtomicBoolean(false)
+    val safeMax = maxWaitMs.coerceIn(100, 4000).toLong()
+    val timeoutTask = scheduleNativeTimeout(settled, safeMax + 400L) {
+      promise.resolve(true)
+    }
+    svc.waitForUiSettle(quietMs = quietMs.toLong(), maxWaitMs = safeMax) {
+      if (settled.compareAndSet(false, true)) {
+        mainHandler.removeCallbacks(timeoutTask)
+        promise.resolve(true)
+      }
     }
   }
 
   @ReactMethod
   fun tapElement(query: String?, nodeIndex: Int, promise: Promise) {
+    tapElementPinned(query, nodeIndex, -1.0, promise)
+  }
+
+  @ReactMethod
+  fun tapElementPinned(query: String?, nodeIndex: Int, snapshotId: Double, promise: Promise) {
     withAccessibility(promise) { svc ->
       val settled = AtomicBoolean(false)
+      val timeoutTask = scheduleNativeTimeout(settled, 4800L) {
+        promise.resolve(Arguments.createMap().apply {
+          putBoolean("ok", false)
+          putString("error", "Tap timed out.")
+        })
+      }
       val idxOrNull = if (nodeIndex >= 0) nodeIndex else null
-      svc.tapElement(query, idxOrNull) { ok, message ->
+      val snapOrNull = if (snapshotId > 0.0) snapshotId.toLong() else null
+      svc.actionExecutor.tapElement(query, idxOrNull, snapOrNull) { outcome ->
         if (settled.compareAndSet(false, true)) {
-          promise.resolve(Arguments.createMap().apply {
-            putBoolean("ok", ok)
-            if (ok) putString("message", message) else putString("error", message)
-          })
+          mainHandler.removeCallbacks(timeoutTask)
+          promise.resolve(outcomeToMap(outcome))
+        }
+      }
+    }
+  }
+
+  @ReactMethod
+  fun longPressElement(query: String?, nodeIndex: Int, snapshotId: Double, promise: Promise) {
+    withAccessibility(promise) { svc ->
+      val settled = AtomicBoolean(false)
+      val timeoutTask = scheduleNativeTimeout(settled, 5200L) {
+        promise.resolve(Arguments.createMap().apply {
+          putBoolean("ok", false)
+          putString("error", "Long press timed out.")
+        })
+      }
+      val idxOrNull = if (nodeIndex >= 0) nodeIndex else null
+      val snapOrNull = if (snapshotId > 0.0) snapshotId.toLong() else null
+      svc.actionExecutor.longPressElement(query, idxOrNull, snapOrNull) { outcome ->
+        if (settled.compareAndSet(false, true)) {
+          mainHandler.removeCallbacks(timeoutTask)
+          promise.resolve(outcomeToMap(outcome))
         }
       }
     }
@@ -830,12 +878,21 @@ class KalliePhoneControlModule(
   fun tapXY(x: Double, y: Double, promise: Promise) {
     withAccessibility(promise) { svc ->
       val settled = AtomicBoolean(false)
-      svc.tapXY(x.toFloat(), y.toFloat()) { ok, err ->
+      val timeoutTask = scheduleNativeTimeout(settled, 4800L) {
+        promise.resolve(Arguments.createMap().apply {
+          putBoolean("ok", false)
+          putString("error", "Tap gesture timed out.")
+        })
+      }
+      svc.actionExecutor.tapXY(x.toFloat(), y.toFloat()) { ok, err ->
         if (settled.compareAndSet(false, true)) {
-          promise.resolve(Arguments.createMap().apply {
-            putBoolean("ok", ok)
-            if (!ok && err != null) putString("error", err)
-          })
+          mainHandler.removeCallbacks(timeoutTask)
+          resolveWithOptionalSettle(if (ok) 140L else 0L) {
+            promise.resolve(Arguments.createMap().apply {
+              putBoolean("ok", ok)
+              if (!ok && err != null) putString("error", err)
+            })
+          }
         }
       }
     }
@@ -845,12 +902,16 @@ class KalliePhoneControlModule(
   fun typeText(text: String, targetQuery: String?, submitMode: String, promise: Promise) {
     withAccessibility(promise) { svc ->
       val settled = AtomicBoolean(false)
-      svc.typeText(text, targetQuery, submitMode) { ok, message ->
+      val timeoutTask = scheduleNativeTimeout(settled, 6200L) {
+        promise.resolve(Arguments.createMap().apply {
+          putBoolean("ok", false)
+          putString("error", "Text entry timed out.")
+        })
+      }
+      svc.actionExecutor.typeText(text, targetQuery, submitMode) { outcome ->
         if (settled.compareAndSet(false, true)) {
-          promise.resolve(Arguments.createMap().apply {
-            putBoolean("ok", ok)
-            if (ok) putString("message", message) else putString("error", message)
-          })
+          mainHandler.removeCallbacks(timeoutTask)
+          promise.resolve(outcomeToMap(outcome))
         }
       }
     }
@@ -860,12 +921,16 @@ class KalliePhoneControlModule(
   fun scrollScreen(direction: String, promise: Promise) {
     withAccessibility(promise) { svc ->
       val settled = AtomicBoolean(false)
-      svc.scrollDirection(direction) { ok, err ->
+      val timeoutTask = scheduleNativeTimeout(settled, 4800L) {
+        promise.resolve(Arguments.createMap().apply {
+          putBoolean("ok", false)
+          putString("error", "Scroll timed out.")
+        })
+      }
+      svc.actionExecutor.scrollDirection(direction) { outcome ->
         if (settled.compareAndSet(false, true)) {
-          promise.resolve(Arguments.createMap().apply {
-            putBoolean("ok", ok)
-            if (!ok && err != null) putString("error", err)
-          })
+          mainHandler.removeCallbacks(timeoutTask)
+          promise.resolve(outcomeToMap(outcome))
         }
       }
     }
@@ -882,12 +947,21 @@ class KalliePhoneControlModule(
   ) {
     withAccessibility(promise) { svc ->
       val settled = AtomicBoolean(false)
-      svc.swipe(x1.toFloat(), y1.toFloat(), x2.toFloat(), y2.toFloat(), durationMs.toLong()) { ok, err ->
+      val timeoutTask = scheduleNativeTimeout(settled, 4800L) {
+        promise.resolve(Arguments.createMap().apply {
+          putBoolean("ok", false)
+          putString("error", "Swipe timed out.")
+        })
+      }
+      svc.actionExecutor.swipe(x1.toFloat(), y1.toFloat(), x2.toFloat(), y2.toFloat(), durationMs.toLong()) { ok, err ->
         if (settled.compareAndSet(false, true)) {
-          promise.resolve(Arguments.createMap().apply {
-            putBoolean("ok", ok)
-            if (!ok && err != null) putString("error", err)
-          })
+          mainHandler.removeCallbacks(timeoutTask)
+          resolveWithOptionalSettle(if (ok) 140L else 0L) {
+            promise.resolve(Arguments.createMap().apply {
+              putBoolean("ok", ok)
+              if (!ok && err != null) putString("error", err)
+            })
+          }
         }
       }
     }
@@ -897,10 +971,12 @@ class KalliePhoneControlModule(
   fun performSystemAction(action: String, promise: Promise) {
     withAccessibility(promise) { svc ->
       val (ok, err) = svc.runSystemAction(action)
-      promise.resolve(Arguments.createMap().apply {
-        putBoolean("ok", ok)
-        if (!ok && err != null) putString("error", err)
-      })
+      resolveWithOptionalSettle(if (ok) 180L else 0L) {
+        promise.resolve(Arguments.createMap().apply {
+          putBoolean("ok", ok)
+          if (!ok && err != null) putString("error", err)
+        })
+      }
     }
   }
 
@@ -908,8 +984,15 @@ class KalliePhoneControlModule(
   fun takeScreenshot(maxWidth: Int, promise: Promise) {
     withAccessibility(promise) { svc ->
       val settled = AtomicBoolean(false)
+      val timeoutTask = scheduleNativeTimeout(settled, 4500L) {
+        promise.resolve(Arguments.createMap().apply {
+          putBoolean("ok", false)
+          putString("error", "Screenshot timed out.")
+        })
+      }
       svc.captureScreenshotBase64(maxWidth) { base64, err ->
         if (settled.compareAndSet(false, true)) {
+          mainHandler.removeCallbacks(timeoutTask)
           promise.resolve(Arguments.createMap().apply {
             putBoolean("ok", base64 != null)
             if (base64 != null) putString("jpegBase64", base64)
@@ -925,7 +1008,7 @@ class KalliePhoneControlModule(
     bgExecutor.execute {
       try {
         promise.resolve(KallieNotificationListener.listRecentEnvelopeJson(appFilter))
-      } catch (err: Throwable) {
+      } catch (_: Throwable) {
         promise.resolve("""{"notificationAccessConnected":false,"notifications":[]}""")
       }
     }
@@ -975,6 +1058,24 @@ class KalliePhoneControlModule(
     }
   }
 
+  /**
+   * Attempts to display the Confirm Card and resolves `true` if visible or `false` if no
+   * overlay window is available — without auto-emitting a denial so Tier-2 actions can
+   * fall back to voice confirmation while Tier-3 actions fail closed.
+   */
+  @ReactMethod
+  fun tryShowNotchConfirm(
+    requestId: String,
+    title: String,
+    preview: String,
+    approveLabel: String,
+    promise: Promise
+  ) {
+    val controller = getActiveNotchController()
+    val shown = controller != null && controller.showConfirm(requestId, title, preview, approveLabel)
+    promise.resolve(shown)
+  }
+
   @ReactMethod
   fun clearNotchConfirm(requestId: String?) {
     getActiveNotchController()?.clearConfirm(requestId)
@@ -993,10 +1094,9 @@ class KalliePhoneControlModule(
 
   override fun invalidate() {
     clearFallbackNotchController()
-    packageChangeReceiver?.let { receiver ->
-      try { reactContext.unregisterReceiver(receiver) } catch (_: Throwable) {}
-    }
-    packageChangeReceiver = null
+    KallieAutomationForegroundService.stop(reactContext)
+    KallieHeadlessKeepAlive.unbindReactContext(reactContext)
+    appIndex.stop()
     try { bgExecutor.shutdownNow() } catch (_: Throwable) {}
     if (activeContextRef?.get() === reactContext) {
       activeContextRef = null

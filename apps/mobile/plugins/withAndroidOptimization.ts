@@ -37,6 +37,18 @@ const withAndroidOptimization: ConfigPlugin = (config) => {
     upsert('android.enableShrinkResourcesInReleaseBuilds', 'true');
     upsert('android.enablePngCrunchInReleaseBuilds', 'true');
 
+    // Build acceleration: warm daemon, local build cache, VFS watching, incremental Kotlin, generous heap
+    upsert('org.gradle.daemon', 'true');
+    upsert('org.gradle.parallel', 'true');
+    upsert('org.gradle.caching', 'true');
+    upsert('org.gradle.vfs.watch', 'true');
+    upsert('kotlin.incremental', 'true');
+    upsert(
+      'org.gradle.jvmargs',
+      process.env.KALLIE_GRADLE_JVMARGS ||
+        '-Xmx4096m -XX:MaxMetaspaceSize=1024m -XX:+HeapDumpOnOutOfMemoryError',
+    );
+
     return modConfig;
   });
 

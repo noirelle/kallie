@@ -4,21 +4,13 @@ on:
   workflow_dispatch:
     inputs:
       apk_url:
-        description: "Direct URL to APK to test"
+        description: "Direct URL to APK to test (defaults to latest release APK)"
         required: false
-        default: "https://github.com/noirelle/kallie/releases/download/v0.1.1/kallie-v0.1.1.apk"
+        default: ""
       api_level:
         description: "Android API level"
         required: false
         default: "34"
-      test_email:
-        description: "Optional test account email for interactive flow"
-        required: false
-        default: ""
-      test_password:
-        description: "Optional test account password for interactive flow"
-        required: false
-        default: ""
 
 jobs:
   emulator-test:
@@ -37,15 +29,23 @@ jobs:
           sudo udevadm trigger --name-match=kvm
 
       - name: Download APK
+        env:
+          INPUT_APK_URL: ${{ inputs.apk_url }}
+          GH_REPO: ${{ github.repository }}
         run: |
-          curl -fSL "${{ inputs.apk_url }}" -o app-test.apk
+          APK_URL="$INPUT_APK_URL"
+          if [ -z "$APK_URL" ]; then
+            APK_URL="$(curl -fsSL "https://api.github.com/repos/${GH_REPO}/releases/latest" | node -e "const d = JSON.parse(require('fs').readFileSync(0,'utf8')); const a = (d.assets||[]).find(x => /\.apk$/i.test(x.name||'')); console.log(a ? a.browser_download_url : '');")"
+          fi
+          if [ -z "$APK_URL" ]; then
+            echo "No APK URL provided or found in latest release." >&2
+            exit 1
+          fi
+          curl -fSL "$APK_URL" -o app-test.apk
           ls -lh app-test.apk
 
       - name: Run APK on Android Emulator & Capture Logcat
         uses: reactivecircus/android-emulator-runner@v2
-        env:
-          TEST_EMAIL: ${{ inputs.test_email }}
-          TEST_PASSWORD: ${{ inputs.test_password }}
         with:
           api-level: ${{ inputs.api_level }}
           target: google_apis
@@ -53,7 +53,7 @@ jobs:
           profile: pixel_6
           emulator-options: -no-snapshot-save -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim -camera-back none
           disable-animations: true
-          script: bash infra/test/verify-apk-emulator.sh app-test.apk
+          script: bash scripts/ci/verify-apk-emulator.sh app-test.apk
 
       - name: Upload Emulator Evidence
         if: always()

@@ -6,6 +6,20 @@ on:
       - main
     paths:
       - "apps/mobile/**"
+  workflow_dispatch:
+    inputs:
+      branch:
+        description: "EAS update branch (all, preview, or production)"
+        required: false
+        default: "all"
+      message:
+        description: "OTA release message"
+        required: false
+        default: "Manual OTA update"
+
+concurrency:
+  group: ota-${{ github.ref }}
+  cancel-in-progress: true
 
 jobs:
   ota-update:
@@ -23,6 +37,8 @@ jobs:
         uses: actions/setup-node@v4
         with:
           node-version: 22
+          cache: npm
+          cache-dependency-path: apps/mobile/package-lock.json
 
       - name: Setup Expo & EAS CLI
         uses: expo/expo-github-action@v8
@@ -34,13 +50,15 @@ jobs:
       - name: Install dependencies
         run: npm ci --legacy-peer-deps
 
-      - name: Publish OTA update to preview and production branches
+      - name: Publish OTA update
         env:
-          EXPO_PUBLIC_SUPABASE_URL: ${{ secrets.NEXT_PUBLIC_SUPABASE_URL || 'https://jarngfflviwytnwvznps.supabase.co' }}
-          EXPO_PUBLIC_SUPABASE_ANON_KEY: ${{ secrets.NEXT_PUBLIC_SUPABASE_ANON_KEY || 'sb_publishable_j3oBK4qkMK_BY32hOYsw2A_FeN7-M0H' }}
-          EXPO_PUBLIC_API_URL: https://kallie.nozorin.com/api
           EXPO_PUBLIC_GITHUB_REPO: noirelle/kallie
-          EXPO_ENABLE_ANDROID_FCM: "true"
+          OTA_BRANCH: ${{ github.event.inputs.branch || 'all' }}
+          OTA_MESSAGE: ${{ github.event.inputs.message || github.event.head_commit.message }}
         run: |
-          eas update --branch preview --message "${{ github.event.head_commit.message }}" --non-interactive
-          eas update --branch production --message "${{ github.event.head_commit.message }}" --non-interactive
+          if [ "$OTA_BRANCH" = "all" ] || [ "$OTA_BRANCH" = "preview" ]; then
+            eas update --branch preview --message "$OTA_MESSAGE" --non-interactive
+          fi
+          if [ "$OTA_BRANCH" = "all" ] || [ "$OTA_BRANCH" = "production" ]; then
+            eas update --branch production --message "$OTA_MESSAGE" --non-interactive
+          fi

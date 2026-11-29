@@ -28,6 +28,8 @@ jobs:
         uses: actions/setup-node@v4
         with:
           node-version: 22
+          cache: npm
+          cache-dependency-path: apps/mobile/package-lock.json
 
       - name: Setup Java 17
         uses: actions/setup-java@v4
@@ -35,7 +37,15 @@ jobs:
           distribution: temurin
           java-version: 17
 
-      - name: Cache Gradle packages
+      - name: Cache Sherpa-ONNX Wake-Word Artifacts
+        uses: actions/cache@v4
+        with:
+          path: apps/mobile/plugins/android/wakeWord/.cache
+          key: sherpa-kws-${{ hashFiles('apps/mobile/plugins/withWakeWordAndroid.ts') }}
+          restore-keys: |
+            sherpa-kws-
+
+      - name: Cache Gradle packages & build cache
         uses: actions/cache@v4
         with:
           path: |
@@ -70,8 +80,7 @@ jobs:
           eas build --profile preview --platform android --local --non-interactive --output "${APK_FILE}"
 
           ls -lh "${APK_FILE}"
-          SIZE_BYTES=$(stat -c%s "${APK_FILE}")
-          echo "APK size bytes: ${SIZE_BYTES}"
+          node ../../scripts/ci/checkApkSize.mjs "${APK_FILE}"
 
       - name: Publish GitHub Release with Verified APK
         uses: softprops/action-gh-release@v2

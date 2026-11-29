@@ -1,0 +1,14 @@
+▁HE LL O ▁K AL LI E :1.5 #0.25 @Hello_Kallie
+▁HE LL O ▁CALL I E :1.5 #0.25 @Hello_Kallie
+▁HE LL O ▁CA LI :1.5 #0.28 @Hello_Kallie
+▁HE LL O ▁K AL I :1.5 #0.28 @Hello_Kallie
+▁HE LL O ▁K EL LY :1.4 #0.30 @Hello_Kallie
+▁HE LL O ▁K ALLY :1.4 #0.28 @Hello_Kallie
+▁HE LL O ▁CALL Y :1.4 #0.28 @Hello_Kallie
+▁HE Y ▁K AL LI E :1.5 #0.25 @Hey_Kallie
+▁HE Y ▁CALL I E :1.5 #0.25 @Hey_Kallie
+▁HE Y ▁CA LI :1.5 #0.28 @Hey_Kallie
+▁HE Y ▁K AL I :1.5 #0.28 @Hey_Kallie
+▁HE Y ▁K EL LY :1.4 #0.30 @Hey_Kallie
+▁HE Y ▁K ALLY :1.4 #0.28 @Hey_Kallie
+▁HE Y ▁CALL Y :1.4 #0.28 @Hey_Kallie

@@ -1,18 +1,25 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import {
-  type AndroidManifest,
   type ConfigPlugin,
   withAndroidManifest,
+  withAppBuildGradle,
   withDangerousMod,
   withMainActivity,
   withMainApplication,
 } from 'expo/config-plugins';
+import {
+  copyTemplate,
+  type ExtendedManifestService,
+  resolveAndroidPackage,
+  resolveAndroidPackageDir,
+} from './androidPluginUtils';
 
-const PACKAGE_NAME = 'com.kallie.app';
-const PACKAGE_DIR = path.join('app', 'src', 'main', 'java', 'com', 'kallie', 'app');
+const DRAWABLE_DIR = path.join('app', 'src', 'main', 'res', 'drawable');
 const TEMPLATE_DIR = path.join('plugins', 'android', 'incomingCall');
 const TEMPLATE_FILES = [
+  'KallieCallStateStore.kt',
+  'KallieAlarmReplenishWorker.kt',
   'KallieCallActionReceiver.kt',
   'KallieScheduleAlarmReceiver.kt',
   'KallieCallForegroundService.kt',
@@ -21,23 +28,14 @@ const TEMPLATE_FILES = [
   'KallieSolarAuraView.kt',
   'KallieSolarAuraViewManager.kt',
 ] as const;
-
-type ManifestApplication = NonNullable<AndroidManifest['manifest']['application']>[number];
-type ManifestService = NonNullable<ManifestApplication['service']>[number];
-type ExtendedManifestService = ManifestService & {
-  $: ManifestService['$'] & {
-    'android:stopWithTask'?: 'true' | 'false';
-  };
-};
-
-function copyTemplate(src: string, dest: string): void {
-  if (!fs.existsSync(src)) {
-    throw new Error(`Missing Android plugin template: ${src}`);
-  }
-  fs.copyFileSync(src, dest);
-}
+const DRAWABLE_TEMPLATE_FILES = [
+  'ic_kallie_notification.xml',
+  'ic_kallie_call_back.xml',
+] as const;
 
 const withIncomingCallAndroid: ConfigPlugin = (config) => {
+  const PACKAGE_NAME = resolveAndroidPackage(config);
+  const PACKAGE_DIR = resolveAndroidPackageDir(config, 'main');
   // 1. Update AndroidManifest.xml: lock-screen flags, permissions, receiver, and microphone FGS
   config = withAndroidManifest(config, (modConfig) => {
     const manifest = modConfig.modResults.manifest;
@@ -74,8 +72,10 @@ const withIncomingCallAndroid: ConfigPlugin = (config) => {
         act.$?.['android:name'] === `${PACKAGE_NAME}.MainActivity`,
     );
     if (mainActivity?.$) {
-      mainActivity.$['android:showWhenLocked'] = 'true';
-      mainActivity.$['android:turnScreenOn'] = 'true';
+      // Lock-screen display is toggled dynamically by KallieIncomingCallModule only while
+      // an incoming or active call is in progress (never statically for non-call screens).
+      delete mainActivity.$['android:showWhenLocked'];
+      delete mainActivity.$['android:turnScreenOn'];
       mainActivity.$['android:launchMode'] = 'singleTask';
     }
 
@@ -108,6 +108,7 @@ const withIncomingCallAndroid: ConfigPlugin = (config) => {
               { $: { 'android:name': 'android.intent.action.TIMEZONE_CHANGED' } },
               { $: { 'android:name': 'android.intent.action.TIME_SET' } },
               { $: { 'android:name': 'android.intent.action.MY_PACKAGE_REPLACED' } },
+              { $: { 'android:name': 'android.app.action.SCHEDULE_EXACT_ALARM_PERMISSION_STATE_CHANGED' } },
             ],
           },
         ],
@@ -128,28 +129,34 @@ const withIncomingCallAndroid: ConfigPlugin = (config) => {
       });
     } else if (existingService.$) {
       existingService.$['android:foregroundServiceType'] = 'microphone|mediaPlayback';
+      existingService.$['android:stopWithTask'] = 'false';
     }
 
     return modConfig;
   });
 
-  // 2. Copy Kotlin native module, package, BroadcastReceivers, and Foreground Service
+  // 2. Copy Kotlin native module, package, BroadcastReceivers, Foreground Service, and notification icon
   config = withDangerousMod(config, [
     'android',
     async (modConfig) => {
       const templatesRoot = path.join(modConfig.modRequest.projectRoot, TEMPLATE_DIR);
       const targetDir = path.join(modConfig.modRequest.platformProjectRoot, PACKAGE_DIR);
+      const drawableDir = path.join(modConfig.modRequest.platformProjectRoot, DRAWABLE_DIR);
       fs.mkdirSync(targetDir, { recursive: true });
+      fs.mkdirSync(drawableDir, { recursive: true });
 
       for (const fileName of TEMPLATE_FILES) {
         copyTemplate(path.join(templatesRoot, fileName), path.join(targetDir, fileName));
+      }
+      for (const drawableName of DRAWABLE_TEMPLATE_FILES) {
+        copyTemplate(path.join(templatesRoot, drawableName), path.join(drawableDir, drawableName));
       }
 
       return modConfig;
     },
   ]);
 
-  // 3. Patch MainActivity.kt to allow lock-screen display & forward incoming call intents
+  // 3. Patch MainActivity.kt to forward verified incoming call intents & support call Back minimize
   config = withMainActivity(config, (modConfig) => {
     let contents = modConfig.modResults.contents;
 
@@ -162,10 +169,6 @@ const withIncomingCallAndroid: ConfigPlugin = (config) => {
 
     if (!contents.includes('KallieIncomingCallModule.handleIntent')) {
       const hookSnippet = `
-    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O_MR1) {
-      setShowWhenLocked(true)
-      setTurnScreenOn(true)
-    }
     KallieIncomingCallModule.handleIntent(this, intent)`;
 
       if (contents.includes('super.onCreate(null)')) {
@@ -192,10 +195,6 @@ const withIncomingCallAndroid: ConfigPlugin = (config) => {
   override fun onNewIntent(intent: Intent) {
     super.onNewIntent(intent)
     setIntent(intent)
-    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O_MR1) {
-      setShowWhenLocked(true)
-      setTurnScreenOn(true)
-    }
     KallieIncomingCallModule.handleIntent(this, intent)
   }
 `;
@@ -218,6 +217,19 @@ const withIncomingCallAndroid: ConfigPlugin = (config) => {
       contents = contents.replace(
         /PackageList\(this\)\.packages\.apply\s*\{/,
         'PackageList(this).packages.apply {\n              add(KallieIncomingCallPackage())',
+      );
+    }
+    modConfig.modResults.contents = contents;
+    return modConfig;
+  });
+
+  // 5. Ensure Jetpack WorkManager dependency is present for daily alarm replenishment
+  config = withAppBuildGradle(config, (modConfig) => {
+    let contents = modConfig.modResults.contents;
+    if (!contents.includes('androidx.work:work-runtime-ktx')) {
+      contents = contents.replace(
+        /implementation\("com\.facebook\.react:react-android"\)/,
+        'implementation("com.facebook.react:react-android")\n    implementation("androidx.work:work-runtime-ktx:2.9.1")',
       );
     }
     modConfig.modResults.contents = contents;

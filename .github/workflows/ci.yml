@@ -8,9 +8,13 @@ on:
     branches:
       - main
 
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
 jobs:
   web:
-    name: Web Landing Page Typecheck & Static Export
+    name: Web Landing Page Lint, Typecheck & Static Export
     runs-on: ubuntu-latest
     defaults:
       run:
@@ -20,12 +24,23 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: 22
+          cache: npm
+          cache-dependency-path: apps/web/package-lock.json
+      - name: Cache Next.js build cache
+        uses: actions/cache@v4
+        with:
+          path: apps/web/.next/cache
+          key: nextjs-${{ runner.os }}-${{ hashFiles('apps/web/package-lock.json') }}-${{ hashFiles('apps/web/app/**', 'apps/web/components/**', 'apps/web/styles/**') }}
+          restore-keys: |
+            nextjs-${{ runner.os }}-${{ hashFiles('apps/web/package-lock.json') }}-
+            nextjs-${{ runner.os }}-
       - run: npm ci
+      - run: npm run lint
       - run: npx tsc --noEmit
       - run: npm run build
 
   mobile:
-    name: Mobile Client Typecheck
+    name: Mobile Client Typecheck & Unit Tests
     runs-on: ubuntu-latest
     defaults:
       run:
@@ -35,8 +50,11 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: 22
+          cache: npm
+          cache-dependency-path: apps/mobile/package-lock.json
       - run: npm ci --legacy-peer-deps
       - run: npm run typecheck
+      - run: npm test
 
   bridge:
     name: Desktop Bridge Build & Tests
@@ -49,5 +67,7 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: 22
+          cache: npm
+          cache-dependency-path: apps/bridge/package-lock.json
       - run: npm ci
       - run: npm test

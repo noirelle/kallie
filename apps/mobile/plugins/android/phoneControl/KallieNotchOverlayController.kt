@@ -11,6 +11,7 @@ import android.graphics.LinearGradient
 import android.graphics.Matrix
 import android.graphics.Paint
 import android.graphics.PixelFormat
+import android.graphics.Rect
 import android.graphics.Shader
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
@@ -74,17 +75,28 @@ class KallieNotchOverlayController(
   private var sendButtonView: TextView? = null
   private var isConfirmAttached = false
 
+  companion object {
+    private const val CONFIRM_TIMEOUT_MS = 25_000L
+  }
+
   private var activeConfirmId: String? = null
+  private var confirmTimeoutRunnable: Runnable? = null
   private var wasAttachedBeforeConfirm = false
   private var attachedForCall = false
   private var passthroughRefCount = 0
+  private var hiddenForGestureRefCount = 0
 
   @Volatile private var isAttached = false
   @Volatile private var attachedWindowType: Int? = null
+  @Volatile private var orbBoundsSnapshot: Rect = Rect()
   private var isDragging = false
   private var isSuppressedBySystemUi = false
   private var settleAnimator: ValueAnimator? = null
-  private val activeRipples = ArrayList<Pair<View, ValueAnimator>>()
+  private var pooledRippleView: TapRippleView? = null
+  private var pooledRippleLp: WindowManager.LayoutParams? = null
+  private var pooledRippleAnimator: ValueAnimator? = null
+  private var pooledRippleAttached = false
+  private var pooledRippleWindowType: Int? = null
 
   private var currentState = "listening"
   private var currentStatus = "Listening"
@@ -122,6 +134,48 @@ class KallieNotchOverlayController(
   fun isAttachedNow(): Boolean = isAttached
 
   fun needsSystemShadeSuppression(): Boolean = isAttached && isUsingAccessibilityLayer()
+
+  fun intersectsOrbBounds(x: Float, y: Float, padPx: Int = dp(18f)): Boolean {
+    if (!isAttached) return false
+    val b = orbBoundsSnapshot
+    if (b.isEmpty) return false
+    return x >= (b.left - padPx) && x <= (b.right + padPx) &&
+      y >= (b.top - padPx) && y <= (b.bottom + padPx)
+  }
+
+  fun intersectsOrbPath(
+    x1: Float,
+    y1: Float,
+    x2: Float,
+    y2: Float,
+    padPx: Int = dp(18f)
+  ): Boolean {
+    if (!isAttached) return false
+    val b = orbBoundsSnapshot
+    if (b.isEmpty) return false
+    val left = (b.left - padPx).toFloat()
+    val top = (b.top - padPx).toFloat()
+    val right = (b.right + padPx).toFloat()
+    val bottom = (b.bottom + padPx).toFloat()
+    val minX = min(x1, x2)
+    val maxX = max(x1, x2)
+    val minY = min(y1, y2)
+    val maxY = max(y1, y2)
+    return maxX >= left && minX <= right && maxY >= top && minY <= bottom
+  }
+
+  private fun updateOrbBoundsSnapshot(lp: WindowManager.LayoutParams?) {
+    if (lp == null) {
+      orbBoundsSnapshot = Rect()
+    } else {
+      orbBoundsSnapshot = Rect(lp.x, lp.y, lp.x + lp.width, lp.y + lp.height)
+    }
+  }
+
+  private fun cancelConfirmTimeout() {
+    confirmTimeoutRunnable?.let { mainHandler.removeCallbacks(it) }
+    confirmTimeoutRunnable = null
+  }
 
   private fun hapticTick() {
     try {
@@ -161,6 +215,16 @@ class KallieNotchOverlayController(
       return WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY
     }
     return null
+  }
+
+  private fun resolveTapRippleWindowType(): Int? {
+    // Prefer TYPE_ACCESSIBILITY_OVERLAY whenever hosted inside AccessibilityService:
+    // Android 12+ InputDispatcher treats accessibility overlays as trusted so touches
+    // passing through the tap indicator are never dropped by untrusted-touch filtering.
+    if (isAccessibilityContext && Build.VERSION.SDK_INT >= Build.VERSION_CODES.LOLLIPOP_MR1) {
+      return WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY
+    }
+    return resolveOverlayWindowType()
   }
 
   private fun isUsingAccessibilityLayer(): Boolean {
@@ -346,6 +410,7 @@ class KallieNotchOverlayController(
             lp.y = (downOrbY + dy.toInt()).coerceIn(dp(24f), maxY)
             savedOrbX = lp.x
             savedOrbY = lp.y
+            updateOrbBoundsSnapshot(lp)
             safeUpdateLayout(view, lp)
             val centerX = lp.x + windowWidthPx / 2f
             val centerY = lp.y + orbCanvasSizePx / 2f
@@ -366,6 +431,7 @@ class KallieNotchOverlayController(
               val pendingId = activeConfirmId
               if (pendingId != null) {
                 // Drag-to-X during confirmation cancels the confirmation card WITHOUT hanging up the call
+                cancelConfirmTimeout()
                 activeConfirmId = null
                 detachConfirmCard()
                 restorePassiveStateOnMain(detachIfTransient = true)
@@ -428,6 +494,7 @@ class KallieNotchOverlayController(
         lp.y = (startY + (targetY - startY) * frac).toInt()
         savedOrbX = lp.x
         savedOrbY = lp.y
+        updateOrbBoundsSnapshot(lp)
         safeUpdateLayout(view, lp)
       }
       start()
@@ -438,6 +505,7 @@ class KallieNotchOverlayController(
     val raw = currentStatus.trim()
     return when (currentState) {
       "speaking" -> "Speaking"
+      "connecting" -> if (raw.isNotEmpty() && !raw.equals("Kallie", ignoreCase = true)) raw else "Waking…"
       "acting" -> if (raw.isNotEmpty() && !raw.equals("Kallie", ignoreCase = true)) raw else "Working…"
       "thinking" -> if (raw.isNotEmpty() && !raw.equals("Kallie", ignoreCase = true)) raw else "Thinking…"
       "muted" -> "Muted"
@@ -653,6 +721,7 @@ class KallieNotchOverlayController(
       }
       setOnClickListener {
         val reqId = activeConfirmId ?: return@setOnClickListener
+        cancelConfirmTimeout()
         activeConfirmId = null
         detachConfirmCard()
         restorePassiveStateOnMain(detachIfTransient = true)
@@ -671,6 +740,7 @@ class KallieNotchOverlayController(
       layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
       setOnClickListener {
         val reqId = activeConfirmId ?: return@setOnClickListener
+        cancelConfirmTimeout()
         activeConfirmId = null
         detachConfirmCard()
         restorePassiveStateOnMain(detachIfTransient = true)
@@ -758,6 +828,10 @@ class KallieNotchOverlayController(
     if (shouldSuppress) {
       view.visibility = View.GONE
       view.alpha = 0f
+    } else {
+      view.alpha = 0f
+      view.scaleX = 0.72f
+      view.scaleY = 0.72f
     }
     return try {
       windowManager.addView(view, lp)
@@ -765,9 +839,19 @@ class KallieNotchOverlayController(
       orbLp = lp
       attachedWindowType = desiredType
       isAttached = true
+      updateOrbBoundsSnapshot(lp)
       orbSolarView?.setPaused(shouldSuppress)
       stateBadgeText?.setPaused(shouldSuppress)
       syncDotPulsePlayback(shouldSuppress || currentState == "muted" || currentState == "disconnected")
+      if (!shouldSuppress) {
+        view.animate()
+          .alpha(1f)
+          .scaleX(1f)
+          .scaleY(1f)
+          .setDuration(220L)
+          .setInterpolator(OvershootInterpolator(0.95f))
+          .start()
+      }
       true
     } catch (_: Throwable) {
       orbRoot = null
@@ -794,6 +878,7 @@ class KallieNotchOverlayController(
     orbLp = null
     attachedWindowType = null
     isAttached = false
+    updateOrbBoundsSnapshot(null)
     if (view != null) {
       try {
         view.animate().cancel()
@@ -888,16 +973,40 @@ class KallieNotchOverlayController(
     }
   }
 
-  fun setGesturePassthrough(passthrough: Boolean) {
+  fun setGesturePassthrough(passthrough: Boolean, hideTemporarily: Boolean = false) {
     runOnMain {
       passthroughRefCount = if (passthrough) {
         passthroughRefCount + 1
       } else {
         max(0, passthroughRefCount - 1)
       }
+      if (hideTemporarily) {
+        hiddenForGestureRefCount = if (passthrough) {
+          hiddenForGestureRefCount + 1
+        } else {
+          max(0, hiddenForGestureRefCount - 1)
+        }
+      } else if (!passthrough && passthroughRefCount == 0) {
+        hiddenForGestureRefCount = 0
+      }
+
       val view = orbRoot ?: return@runOnMain
       val lp = orbLp ?: return@runOnMain
       if (!isAttached) return@runOnMain
+
+      // On Android 12+, TYPE_APPLICATION_OVERLAY overlapping an injected touch can be
+      // rejected by InputDispatcher or filterTouchesWhenObscured even with FLAG_NOT_TOUCHABLE.
+      // Temporarily setting View.INVISIBLE removes the obscuring surface for the gesture window.
+      val shouldHideForGesture = hiddenForGestureRefCount > 0 && !isUsingAccessibilityLayer()
+      val suppressed = isSuppressedBySystemUi && isUsingAccessibilityLayer()
+      if (shouldHideForGesture) {
+        if (view.visibility != View.INVISIBLE) {
+          view.visibility = View.INVISIBLE
+        }
+      } else if (!suppressed && view.visibility == View.INVISIBLE) {
+        view.visibility = View.VISIBLE
+      }
+
       val desiredFlags = baseOverlayFlags(touchable = passthroughRefCount == 0)
       if (lp.flags != desiredFlags) {
         lp.flags = desiredFlags
@@ -972,10 +1081,12 @@ class KallieNotchOverlayController(
     requestId: String,
     title: String,
     preview: String,
-    approveLabel: String = "Send"
+    approveLabel: String = "Send",
+    timeoutMs: Long = CONFIRM_TIMEOUT_MS
   ): Boolean {
     if (resolveOverlayWindowType() == null) return false
     mainHandler.post {
+      cancelConfirmTimeout()
       wasAttachedBeforeConfirm = isAttached
       ensureOrbAttached()
       activeConfirmId = requestId
@@ -988,7 +1099,21 @@ class KallieNotchOverlayController(
         activeConfirmId = null
         restorePassiveStateOnMain(detachIfTransient = true)
         onConfirmResult(requestId, false)
+        return@post
       }
+      // Native Handler timeout fallback guarantees Confirm Card never sticks if an OEM throttles JS timers
+      val safeTimeout = timeoutMs.coerceIn(5_000L, 60_000L)
+      val timeoutTask = Runnable {
+        if (activeConfirmId == requestId) {
+          confirmTimeoutRunnable = null
+          activeConfirmId = null
+          detachConfirmCard()
+          restorePassiveStateOnMain(detachIfTransient = true)
+          onConfirmResult(requestId, false)
+        }
+      }
+      confirmTimeoutRunnable = timeoutTask
+      mainHandler.postDelayed(timeoutTask, safeTimeout)
     }
     return true
   }
@@ -996,6 +1121,7 @@ class KallieNotchOverlayController(
   fun clearConfirm(requestId: String? = null) {
     mainHandler.post {
       if (requestId == null || activeConfirmId == requestId) {
+        cancelConfirmTimeout()
         activeConfirmId = null
         detachConfirmCard()
         if (currentState == "confirm") {
@@ -1007,17 +1133,26 @@ class KallieNotchOverlayController(
     }
   }
 
-  private fun clearActiveRipplesOnMain() {
-    val snapshot = ArrayList(activeRipples)
-    activeRipples.clear()
-    for ((view, anim) in snapshot) {
-      try { anim.cancel() } catch (_: Throwable) {}
-      try { windowManager.removeViewImmediate(view) } catch (_: Throwable) {}
+  private fun detachPooledRippleOnMain() {
+    try { pooledRippleAnimator?.cancel() } catch (_: Throwable) {}
+    pooledRippleAnimator = null
+    val view = pooledRippleView
+    pooledRippleView = null
+    pooledRippleLp = null
+    pooledRippleAttached = false
+    pooledRippleWindowType = null
+    if (view != null) {
+      try {
+        windowManager.removeViewImmediate(view)
+      } catch (_: Throwable) {
+        // Ignore if already detached
+      }
     }
   }
 
   fun hide() {
     runOnMain {
+      cancelConfirmTimeout()
       settleAnimator?.cancel()
       settleAnimator = null
       val pendingId = activeConfirmId
@@ -1025,9 +1160,10 @@ class KallieNotchOverlayController(
       wasAttachedBeforeConfirm = false
       attachedForCall = false
       passthroughRefCount = 0
+      hiddenForGestureRefCount = 0
       actionLeaseUntilMs = 0L
       isDragging = false
-      clearActiveRipplesOnMain()
+      detachPooledRippleOnMain()
       detachDismissTarget()
       detachConfirmCard()
       detachOrbOnly()
@@ -1039,11 +1175,18 @@ class KallieNotchOverlayController(
   }
 
   fun showTapIndicator(x: Float, y: Float) {
-    val windowType = resolveOverlayWindowType() ?: return
+    val windowType = resolveTapRippleWindowType() ?: return
     mainHandler.post {
       val sizePx = dp(52f)
-      val rippleView = TapRippleView(context)
-      val lp = WindowManager.LayoutParams(
+      val targetX = (x - sizePx / 2f).toInt()
+      val targetY = (y - sizePx / 2f).toInt()
+
+      if (pooledRippleAttached && pooledRippleWindowType != windowType) {
+        detachPooledRippleOnMain()
+      }
+
+      val rippleView = pooledRippleView ?: TapRippleView(context)
+      val lp = pooledRippleLp ?: WindowManager.LayoutParams(
         sizePx,
         sizePx,
         windowType,
@@ -1051,40 +1194,57 @@ class KallieNotchOverlayController(
         PixelFormat.TRANSLUCENT
       ).apply {
         gravity = Gravity.TOP or Gravity.START
-        this.x = (x - sizePx / 2f).toInt()
-        this.y = (y - sizePx / 2f).toInt()
+        // Keep non-accessibility overlay ripple below Android 12's 0.8 maximumObscuringOpacityForTouch
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.LOLLIPOP_MR1 ||
+          windowType != WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY
+        ) {
+          alpha = 0.72f
+        }
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
           layoutInDisplayCutoutMode =
             WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES
         }
       }
 
-      try {
-        windowManager.addView(rippleView, lp)
-      } catch (_: Throwable) {
-        return@post
+      lp.x = targetX
+      lp.y = targetY
+
+      if (!pooledRippleAttached) {
+        try {
+          rippleView.visibility = View.VISIBLE
+          windowManager.addView(rippleView, lp)
+          pooledRippleView = rippleView
+          pooledRippleLp = lp
+          pooledRippleAttached = true
+          pooledRippleWindowType = windowType
+        } catch (_: Throwable) {
+          return@post
+        }
+      } else {
+        rippleView.visibility = View.VISIBLE
+        safeUpdateLayout(rippleView, lp)
       }
 
+      try { pooledRippleAnimator?.cancel() } catch (_: Throwable) {}
+      rippleView.progress = 0f
+      rippleView.invalidate()
+
       val animator = ValueAnimator.ofFloat(0f, 1f).apply {
-        duration = 300L
+        duration = 280L
         interpolator = DecelerateInterpolator()
         addUpdateListener { anim ->
           rippleView.progress = anim.animatedValue as Float
           rippleView.invalidate()
         }
-      }
-      val entry = Pair<View, ValueAnimator>(rippleView, animator)
-      activeRipples.add(entry)
-      animator.addListener(object : AnimatorListenerAdapter() {
-        override fun onAnimationEnd(animation: Animator) {
-          activeRipples.remove(entry)
-          try {
-            windowManager.removeViewImmediate(rippleView)
-          } catch (_: Throwable) {
-            // Ignore teardown race
+        addListener(object : AnimatorListenerAdapter() {
+          override fun onAnimationEnd(animation: Animator) {
+            if (pooledRippleAnimator === animation) {
+              rippleView.visibility = View.INVISIBLE
+            }
           }
-        }
-      })
+        })
+      }
+      pooledRippleAnimator = animator
       animator.start()
     }
   }

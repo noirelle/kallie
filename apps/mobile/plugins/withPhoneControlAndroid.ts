@@ -1,19 +1,28 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import {
-  type AndroidManifest,
   type ConfigPlugin,
   withAndroidManifest,
+  withAppBuildGradle,
   withDangerousMod,
   withMainApplication,
 } from 'expo/config-plugins';
+import {
+  copyTemplate,
+  type ExtendedManifestService,
+  resolveAndroidPackageDir,
+} from './androidPluginUtils';
 
-const PACKAGE_DIR = path.join('app', 'src', 'main', 'java', 'com', 'kallie', 'app');
 const RES_XML_DIR = path.join('app', 'src', 'main', 'res', 'xml');
 const RES_VALUES_DIR = path.join('app', 'src', 'main', 'res', 'values');
 const TEMPLATE_DIR = path.join('plugins', 'android', 'phoneControl');
 
 const KOTLIN_TEMPLATE_FILES = [
+  'KallieHeadlessKeepAlive.kt',
+  'KallieAutomationForegroundService.kt',
+  'KallieAppIndex.kt',
+  'KallieUiTreeInspector.kt',
+  'KallieActionExecutor.kt',
   'KallieNotchOverlayController.kt',
   'KallieAccessibilityService.kt',
   'KallieNotificationListener.kt',
@@ -21,24 +30,9 @@ const KOTLIN_TEMPLATE_FILES = [
   'KalliePhoneControlPackage.kt',
 ] as const;
 
-type ManifestApplication = NonNullable<AndroidManifest['manifest']['application']>[number];
-type ManifestService = NonNullable<ManifestApplication['service']>[number];
-type ManifestMetaData = NonNullable<ManifestApplication['meta-data']>[number];
-type ExtendedManifestService = ManifestService & {
-  $: ManifestService['$'] & {
-    'android:label'?: string;
-  };
-  'meta-data'?: ManifestMetaData[];
-};
-
-function copyTemplate(src: string, dest: string): void {
-  if (!fs.existsSync(src)) {
-    throw new Error(`Missing Android plugin template: ${src}`);
-  }
-  fs.copyFileSync(src, dest);
-}
-
 const withPhoneControlAndroid: ConfigPlugin = (config) => {
+  const PACKAGE_DIR = resolveAndroidPackageDir(config, 'main');
+  const TEST_PACKAGE_DIR = resolveAndroidPackageDir(config, 'test');
   config = withAndroidManifest(config, (modConfig) => {
     const manifest = modConfig.modResults.manifest;
 
@@ -67,7 +61,7 @@ const withPhoneControlAndroid: ConfigPlugin = (config) => {
           'android:name': a11yServiceName,
           'android:label': 'Kallie',
           'android:permission': 'android.permission.BIND_ACCESSIBILITY_SERVICE',
-          'android:exported': 'false',
+          'android:exported': 'true',
         },
         'intent-filter': [
           {
@@ -98,7 +92,7 @@ const withPhoneControlAndroid: ConfigPlugin = (config) => {
           'android:name': notifServiceName,
           'android:label': '@string/kallie_notification_listener_label',
           'android:permission': 'android.permission.BIND_NOTIFICATION_LISTENER_SERVICE',
-          'android:exported': 'false',
+          'android:exported': 'true',
         },
         'intent-filter': [
           {
@@ -114,6 +108,24 @@ const withPhoneControlAndroid: ConfigPlugin = (config) => {
       });
     }
 
+    const automationServiceName = '.KallieAutomationForegroundService';
+    const existingAutomationService = services.find(
+      (s) => s?.$?.['android:name'] === automationServiceName,
+    );
+    if (!existingAutomationService) {
+      services.push({
+        $: {
+          'android:name': automationServiceName,
+          'android:exported': 'false',
+          'android:foregroundServiceType': 'shortService',
+          'android:stopWithTask': 'false',
+        },
+      });
+    } else if (existingAutomationService.$) {
+      existingAutomationService.$['android:foregroundServiceType'] = 'shortService';
+      existingAutomationService.$['android:stopWithTask'] = 'false';
+    }
+
     return modConfig;
   });
 
@@ -123,10 +135,12 @@ const withPhoneControlAndroid: ConfigPlugin = (config) => {
       const templatesRoot = path.join(modConfig.modRequest.projectRoot, TEMPLATE_DIR);
       const root = modConfig.modRequest.platformProjectRoot;
       const pkgDir = path.join(root, PACKAGE_DIR);
+      const testPkgDir = path.join(root, TEST_PACKAGE_DIR);
       const xmlDir = path.join(root, RES_XML_DIR);
       const valuesDir = path.join(root, RES_VALUES_DIR);
 
       fs.mkdirSync(pkgDir, { recursive: true });
+      fs.mkdirSync(testPkgDir, { recursive: true });
       fs.mkdirSync(xmlDir, { recursive: true });
       fs.mkdirSync(valuesDir, { recursive: true });
 
@@ -143,9 +157,26 @@ const withPhoneControlAndroid: ConfigPlugin = (config) => {
         copyTemplate(path.join(templatesRoot, fileName), path.join(pkgDir, fileName));
       }
 
+      const unitTestSrc = path.join(templatesRoot, 'test', 'KallieAppIndexTest.kt');
+      if (fs.existsSync(unitTestSrc)) {
+        copyTemplate(unitTestSrc, path.join(testPkgDir, 'KallieAppIndexTest.kt'));
+      }
+
       return modConfig;
     },
   ]);
+
+  config = withAppBuildGradle(config, (modConfig) => {
+    let contents = modConfig.modResults.contents;
+    if (!contents.includes('junit:junit:')) {
+      contents = contents.replace(
+        /dependencies\s*\{/,
+        'dependencies {\n    testImplementation("junit:junit:4.13.2")',
+      );
+    }
+    modConfig.modResults.contents = contents;
+    return modConfig;
+  });
 
   config = withMainApplication(config, (modConfig) => {
     let contents = modConfig.modResults.contents;
